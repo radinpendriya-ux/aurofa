@@ -138,13 +138,12 @@ const actions = {
     async conversations(req, res, uid, user) {
         const page = mustPage(user);
         const platform = req.query.platform === 'instagram' ? 'instagram' : 'messenger';
-        const data = await graph(`${page.id}/conversations`, page.token, {
-            // Instagram answers "reduce the amount of data" for bigger asks: fewer threads, last message text only.
-            params: platform === 'instagram'
-                ? { platform, fields: 'id,updated_time,participants,messages.limit(1){message}', limit: 10 }
-                : { platform, fields: 'id,updated_time,unread_count,participants,messages.limit(1){message,created_time,from}', limit: 25 },
-        });
-        return (data.data || []).map((c) => {
+        const list = platform === 'instagram'
+            ? await instagramConversations(page)
+            : (await graph(`${page.id}/conversations`, page.token, {
+                params: { platform, fields: 'id,updated_time,unread_count,participants,messages.limit(1){message,created_time,from}', limit: 25 },
+            })).data || [];
+        return list.map((c) => {
             const other = (c.participants?.data || []).find((p) => p.id !== page.id && p.id !== page.ig?.id) || {};
             const last = c.messages?.data?.[0] || {};
             return { id: c.id, updated: c.updated_time, unread: c.unread_count || 0, contact: { id: other.id, name: other.name || other.username || 'Customer' }, last: last.message || '' };
@@ -251,6 +250,30 @@ const actions = {
         return { ok: true };
     },
 };
+
+// Instagram often refuses a nested conversation list ("Please reduce the amount of data"), also for small ones. So the
+// threads are listed bare, with fewer per try while Meta refuses, and each thread's details are read on their own.
+async function instagramConversations(page) {
+    let threads = null;
+    let refusal = null;
+    for (const limit of [10, 5, 3, 1]) {
+        try {
+            threads = (await graph(`${page.id}/conversations`, page.token, { params: { platform: 'instagram', fields: 'id,updated_time', limit } })).data || [];
+            break;
+        } catch (error) {
+            refusal = error;
+            if (!/reduce the amount of data|timeout|unknown error|try again/i.test(error.message)) throw error;
+        }
+    }
+    if (!threads) throw refusal;
+    return Promise.all(threads.map(async (thread) => {
+        const fields = 'participants,messages.limit(1){message}';
+        const details = await graph(thread.id, page.token, { params: { fields } })
+            .catch(() => graph(thread.id, page.token, { params: { fields: 'participants' } }))
+            .catch(() => ({}));
+        return { ...thread, ...details };
+    }));
+}
 
 async function fetchPages(token) {
     const data = await graph('me/accounts', token, { params: { fields: 'id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}', limit: 50 } });
