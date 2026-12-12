@@ -46,8 +46,9 @@ export default async function handler(req, res) {
             let source = sourceOf(data.referrer, data.utm);
             // A flood of made-up sources must not grow the day's hash without end.
             if (source.includes('.') && (await kv.hlen(key)) > 400) source = 'other';
-            const country = String(req.headers['x-vercel-ip-country'] || '').toUpperCase();
-            const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0];
+            const country = String(req.headers['cf-ipcountry'] || req.headers['x-vercel-ip-country'] || '').toUpperCase();
+            // The site sits behind Cloudflare: Vercel's own headers describe Cloudflare's server, not the visitor.
+            const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
             const visitor = crypto.createHmac('sha256', String(process.env.AURORA_SESSION_SECRET)).update(`${day}|${ip}|${agent}`).digest('hex').slice(0, 24);
             pipe.hincrby(key, 'views', 1);
             pipe.hincrby(key, `page:${path}`, 1);
