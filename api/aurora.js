@@ -50,7 +50,12 @@ function setSession(res, uid) {
 }
 
 // ---------- Graph API ----------
-async function graph(path, token, { method = 'GET', params = {}, body } = {}) {
+const timings = [];
+async function graph(path, token, options = {}) {
+    const started = Date.now();
+    try { return await graphCall(path, token, options); } finally { timings.push(`${String(path).slice(0, 24)} ${options.params?.limit || ''} ${Date.now() - started}ms`); }
+}
+async function graphCall(path, token, { method = 'GET', params = {}, body } = {}) {
     const url = new URL(`${GRAPH}/${path.replace(/^\//, '')}`);
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     if (token) url.searchParams.set('access_token', token);
@@ -314,7 +319,10 @@ export default async function handler(req, res) {
         const uid = sessionUser(req);
         const user = uid ? await loadUser(uid) : null;
         if (!user) return res.status(401).json({ error: 'Please sign in with Facebook' });
-        return res.json(await action(req, res, uid, user));
+        timings.length = 0;
+        const result = await action(req, res, uid, user);
+        if (req.query.timing) res.setHeader('X-Aurora-Timing', timings.join(' | ').replace(/[^\x20-\x7e]/g, ''));
+        return res.json(result);
     } catch (error) {
         return res.status(error.status || 500).json({ error: error.message || 'Something went wrong' });
     }
