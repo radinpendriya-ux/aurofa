@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 
 const APP_SECRET = process.env.AURORA_APP_SECRET;
 const VERIFY_TOKEN = process.env.AURORA_VERIFY_TOKEN;
+const THREADS_APP_SECRET = process.env.AURORA_THREADS_APP_SECRET;
 
 async function rawBody(req) {
     const chunks = [];
@@ -19,10 +20,10 @@ function validSignature(raw, header) {
     return good.length === header.length && crypto.timingSafeEqual(Buffer.from(good), Buffer.from(header));
 }
 
-function parseSignedRequest(signed) {
+function parseSignedRequest(signed, secret = APP_SECRET) {
     const [sig, payload] = String(signed || '').split('.');
     if (!sig || !payload) return null;
-    const expected = crypto.createHmac('sha256', APP_SECRET).update(payload).digest('base64url');
+    const expected = crypto.createHmac('sha256', String(secret)).update(payload).digest('base64url');
     if (expected !== sig) return null;
     return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
 }
@@ -40,6 +41,19 @@ export default async function handler(req, res) {
     }
     if (req.method !== 'POST') return res.status(405).end();
     const raw = await rawBody(req);
+
+    // Threads app (separate Meta app): ?threads=uninstall when a person removes Aurora from Threads, ?threads=delete to
+    // delete their data. Either way the Threads connection is forgotten; the deletion gets a confirmation code.
+    if (req.query.threads) {
+        const params = new URLSearchParams(raw.toString('utf8'));
+        const data = THREADS_APP_SECRET ? parseSignedRequest(params.get('signed_request'), THREADS_APP_SECRET) : null;
+        if (!data?.user_id) return res.status(400).json({ error: 'Invalid signed_request' });
+        await kv.del(`aurora:threads:${data.user_id}`);
+        if (req.query.threads !== 'delete') return res.json({ ok: true });
+        const code = crypto.randomBytes(8).toString('hex');
+        await kv.set(`aurora:deletion:${code}`, { threads: data.user_id, at: new Date().toISOString() }, { ex: 60 * 60 * 24 * 90 });
+        return res.json({ url: `https://www.aurofa.com/data-deletion?code=${code}`, confirmation_code: code });
+    }
 
     if (req.query.deletion) {
         const params = new URLSearchParams(raw.toString('utf8'));

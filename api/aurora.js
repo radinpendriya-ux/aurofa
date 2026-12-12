@@ -12,6 +12,12 @@ const APP_ID = process.env.AURORA_APP_ID || '1211180407761002';
 const APP_SECRET = process.env.AURORA_APP_SECRET;
 const SESSION_SECRET = process.env.AURORA_SESSION_SECRET || APP_SECRET;
 const COOKIE = 'aurora_session';
+// Threads is a separate Meta app (Threads use cases cannot be added to a Business app): its own id and secret.
+const THREADS_GRAPH = 'https://graph.threads.net/v1.0';
+const THREADS_APP_ID = process.env.AURORA_THREADS_APP_ID || '1676496403922948';
+const THREADS_APP_SECRET = process.env.AURORA_THREADS_APP_SECRET;
+const THREADS_REDIRECT = 'https://www.aurofa.com/api/aurora?a=threadsCallback';
+const THREADS_SCOPES = 'threads_basic,threads_content_publish,threads_delete,threads_read_replies,threads_manage_replies,threads_manage_mentions,threads_manage_insights';
 const SESSION_DAYS = 30;
 
 // ---------- crypto helpers ----------
@@ -68,6 +74,50 @@ async function graph(path, token, { method = 'GET', params = {}, body } = {}) {
         throw err;
     }
     return json;
+}
+
+async function threadsGraph(path, token, { method = 'GET', params = {} } = {}) {
+    const url = new URL(`${THREADS_GRAPH}/${path.replace(/^\//, '')}`);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+    if (token) url.searchParams.set('access_token', token);
+    const response = await fetch(url, { method });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || json.error) throw Object.assign(new Error(json.error?.error_user_msg || json.error?.message || `Threads API ${response.status}`), { status: 400 });
+    return json;
+}
+
+// The Threads profile connected by this user, unless Meta told us (uninstall / deletion callback) it was removed.
+// The token lives (encrypted) under aurora:threads:{threads-user-id}, so the deletion callback can remove it.
+async function threadsOf(user) {
+    if (!user.threads) return null;
+    const stored = await kv.get(`aurora:threads:${user.threads.id}`);
+    const t = stored?.data ? unseal(stored.data) : null;
+    // Long-lived tokens last 60 days; refresh them when fewer than 7 days are left.
+    if (t && t.expires - Date.now() < 7 * 86400e3) {
+        const fresh = await threadsGraph('../refresh_access_token', t.token, { params: { grant_type: 'th_refresh_token' } }).catch(() => null);
+        if (fresh?.access_token) {
+            t.token = fresh.access_token;
+            t.expires = Date.now() + (fresh.expires_in || 5184000) * 1000;
+            await kv.set(`aurora:threads:${t.id}`, { uid: stored.uid, data: seal(t) });
+        }
+    }
+    return t;
+}
+function mustThreads(t) {
+    if (!t) throw Object.assign(new Error('Connect a Threads profile in Settings first.'), { status: 409 });
+    return t;
+}
+async function threadsPublish(t, params) {
+    const container = await threadsGraph(`${t.id}/threads`, t.token, { method: 'POST', params });
+    for (let i = 0; i < 10; i++) {
+        const st = await threadsGraph(container.id, t.token, { params: { fields: 'status,error_message' } });
+        if (st.status === 'FINISHED') break;
+        if (st.status === 'ERROR') throw Object.assign(new Error(st.error_message || 'Threads could not process the post.'), { status: 400 });
+        await new Promise((r) => setTimeout(r, 1500));
+    }
+    const done = await threadsGraph(`${t.id}/threads_publish`, t.token, { method: 'POST', params: { creation_id: container.id } });
+    const post = await threadsGraph(done.id, t.token, { params: { fields: 'permalink' } }).catch(() => ({}));
+    return { id: done.id, link: post.permalink || null };
 }
 
 // ---------- storage ----------
@@ -350,8 +400,8 @@ const actions = {
         const page = mustPage(user);
         const text = String(req.body?.text || '').trim().slice(0, 2200);
         const image = String(req.body?.image || '').trim();
-        const targets = [].concat(req.body?.targets || []).filter((t) => t === 'facebook' || t === 'instagram');
-        if (!targets.length) throw Object.assign(new Error('Choose Facebook, Instagram or both.'), { status: 400 });
+        const targets = [].concat(req.body?.targets || []).filter((t) => t === 'facebook' || t === 'instagram' || t === 'threads');
+        if (!targets.length) throw Object.assign(new Error('Choose Facebook, Instagram or Threads.'), { status: 400 });
         if (image && !/^https:\/\//.test(image)) throw Object.assign(new Error('The photo must be an https:// link.'), { status: 400 });
         if (!text && !image) throw Object.assign(new Error('Write a caption or add a photo.'), { status: 400 });
         const out = {};
@@ -376,6 +426,10 @@ const actions = {
             const id = done.post_id || done.id;
             const post = await graph(id, page.token, { params: { fields: 'permalink_url' } }).catch(() => ({}));
             out.facebook = { id, link: post.permalink_url || null };
+        }
+        if (targets.includes('threads')) {
+            const t = mustThreads(await threadsOf(user));
+            out.threads = await threadsPublish(t, image ? { media_type: 'IMAGE', image_url: image, text: text.slice(0, 500) } : { media_type: 'TEXT', text: text.slice(0, 500) });
         }
         return out;
     },
@@ -430,6 +484,88 @@ const actions = {
         return (data.data || []).map((l) => ({ id: l.id, at: l.created_time, organic: !!l.is_organic, ad: l.ad_name || null, fields: (l.field_data || []).map((f) => ({ name: f.name, value: (f.values || []).join(', ') })) }));
     },
 
+    // ---------- Threads (separate Meta app, Threads Login) ----------
+    // Start Threads Login: the state is signed with the session so the callback knows which Aurora user it belongs to.
+    async threadsConnect(req, res, uid) {
+        const exp = Date.now() + 15 * 60e3;
+        const state = `${uid}.${exp}.${crypto.createHmac('sha256', key()).update(`threads.${uid}.${exp}`).digest('hex')}`;
+        const url = `https://threads.net/oauth/authorize?${new URLSearchParams({ client_id: THREADS_APP_ID, redirect_uri: THREADS_REDIRECT, scope: THREADS_SCOPES, response_type: 'code', state })}`;
+        res.writeHead(302, { Location: url }).end();
+    },
+    // Public: Threads sends the person back here with a code.
+    async threadsCallback(req, res) {
+        const back = (q) => res.writeHead(302, { Location: `/app?${q}` }).end();
+        const [uid, exp, mac] = String(req.query.state || '').split('.');
+        const good = uid && exp && Number(exp) > Date.now() && crypto.createHmac('sha256', key()).update(`threads.${uid}.${exp}`).digest('hex') === mac;
+        if (!good || sessionUser(req) !== uid) return back('threads=error');
+        if (!req.query.code) return back('threads=cancelled');
+        const form = new URLSearchParams({ client_id: THREADS_APP_ID, client_secret: THREADS_APP_SECRET, grant_type: 'authorization_code', redirect_uri: THREADS_REDIRECT, code: String(req.query.code).replace(/#_$/, '') });
+        const short = await (await fetch('https://graph.threads.net/oauth/access_token', { method: 'POST', body: form })).json();
+        if (!short.access_token) return back('threads=error');
+        const long = await threadsGraph('../access_token', null, { params: { grant_type: 'th_exchange_token', client_secret: THREADS_APP_SECRET, access_token: short.access_token } }).catch(() => ({}));
+        const token = long.access_token || short.access_token;
+        const me = await threadsGraph('me', token, { params: { fields: 'id,username,threads_profile_picture_url' } });
+        const user = await loadUser(uid);
+        if (!user) return back('threads=error');
+        const profile = { id: me.id, username: me.username, picture: me.threads_profile_picture_url || null };
+        await kv.set(`aurora:threads:${me.id}`, { uid, data: seal({ ...profile, token, expires: Date.now() + (long.expires_in || 3600) * 1000 }) });
+        user.threads = profile;
+        await saveUser(uid, user);
+        return back('threads=connected');
+    },
+    async threadsDisconnect(req, res, uid, user) {
+        if (user.threads) await kv.del(`aurora:threads:${user.threads.id}`);
+        delete user.threads;
+        await saveUser(uid, user);
+        return publicUser(user);
+    },
+    // The profile's recent threads with their replies (threads_basic, threads_read_replies).
+    async threadsPosts(req, res, uid, user) {
+        const t = mustThreads(await threadsOf(user));
+        const data = await threadsGraph(`${t.id}/threads`, t.token, { params: { fields: 'id,text,media_type,media_url,thumbnail_url,permalink,timestamp', limit: 10 } });
+        return Promise.all((data.data || []).map(async (p) => {
+            const replies = await threadsGraph(`${p.id}/replies`, t.token, { params: { fields: 'id,text,username,timestamp,hide_status', reverse: false } }).catch(() => ({ data: [] }));
+            return { id: p.id, text: p.text || '', image: p.thumbnail_url || (p.media_type === 'IMAGE' ? p.media_url : null), link: p.permalink, at: p.timestamp,
+                replies: (replies.data || []).map((r) => ({ id: r.id, text: r.text || '', from: r.username, at: r.timestamp, hidden: r.hide_status === 'HIDDEN' })) };
+        }));
+    },
+    // Reply publicly under a thread or a reply (threads_manage_replies + threads_content_publish).
+    async threadsReply(req, res, uid, user) {
+        const t = mustThreads(await threadsOf(user));
+        const { id, text } = req.body || {};
+        if (!id || !String(text || '').trim()) throw Object.assign(new Error('Reply and text are required'), { status: 400 });
+        return threadsPublish(t, { media_type: 'TEXT', text: String(text).slice(0, 500), reply_to_id: String(id) });
+    },
+    // Hide or show a reply to the business's thread (threads_manage_replies).
+    async threadsHide(req, res, uid, user) {
+        const t = mustThreads(await threadsOf(user));
+        const { id, hidden } = req.body || {};
+        if (!id) throw Object.assign(new Error('Reply is required'), { status: 400 });
+        return threadsGraph(`${id}/manage_reply`, t.token, { method: 'POST', params: { hide: hidden ? 'true' : 'false' } });
+    },
+    // Delete one of the business's own threads (threads_delete).
+    async threadsRemove(req, res, uid, user) {
+        const t = mustThreads(await threadsOf(user));
+        const id = String(req.body?.id || '');
+        if (!/^\d+$/.test(id)) throw Object.assign(new Error('Thread is required'), { status: 400 });
+        return threadsGraph(id, t.token, { method: 'DELETE' });
+    },
+    // Posts by other people that mention the profile (threads_manage_mentions).
+    async threadsMentions(req, res, uid, user) {
+        const t = mustThreads(await threadsOf(user));
+        const data = await threadsGraph(`${t.id}/mentions`, t.token, { params: { fields: 'id,text,username,permalink,timestamp', limit: 20 } });
+        return (data.data || []).map((m) => ({ id: m.id, text: m.text || '', from: m.username, link: m.permalink, at: m.timestamp }));
+    },
+    // Profile totals for the last 28 days (threads_manage_insights).
+    async threadsInsights(req, res, uid, user) {
+        const t = mustThreads(await threadsOf(user));
+        const now = Math.floor(Date.now() / 1000);
+        const data = await threadsGraph(`${t.id}/threads_insights`, t.token, { params: { metric: 'views,likes,replies,reposts,followers_count', since: now - 28 * 86400, until: now } });
+        const out = {};
+        for (const m of data.data || []) out[m.name] = m.total_value?.value ?? (m.values || []).reduce((a, v) => a + (Number(v.value) || 0), 0);
+        return { username: t.username, ...out };
+    },
+
     // WhatsApp numbers of Aurora's clients (owner only): the last events api/aurora-webhook.js kept for one number.
     async waEvents(req, res, uid) {
         if (!isOwner(uid)) throw Object.assign(new Error('Hanya pemilik.'), { status: 403 });
@@ -469,6 +605,7 @@ const actions = {
         for (const page of user.pages || []) {
             await kv.del(`aurora:page:${page.id}`, `aurora:events:${page.id}`, hiddenKey(page), ...(page.ig ? [`aurora:ig:${page.ig.id}`] : []));
         }
+        if (user.threads) await kv.del(`aurora:threads:${user.threads.id}`);
         await kv.del(userKey(uid));
         setSession(res, null);
         return { ok: true };
@@ -544,6 +681,7 @@ function publicUser(user) {
     return {
         id: user.id, name: user.name, selected: user.selected,
         pages: (user.pages || []).map(({ token, ...rest }) => rest),
+        threads: user.threads ? { id: user.threads.id, username: user.threads.username, picture: user.threads.picture } : null,
     };
 }
 
@@ -563,15 +701,16 @@ export default async function handler(req, res) {
     const action = actions[name];
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
-    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads'];
+    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback';
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) { const out = await action(req, res); return res.writableEnded ? undefined : res.json(out); }
         const uid = sessionUser(req);
         const user = uid ? await loadUser(uid) : null;
         if (!user) return res.status(401).json({ error: 'Please sign in with Facebook' });
-        return res.json(await action(req, res, uid, user));
+        const out = await action(req, res, uid, user);
+        return res.writableEnded ? undefined : res.json(out);
     } catch (error) {
         return res.status(error.status || 500).json({ error: error.message || 'Something went wrong' });
     }

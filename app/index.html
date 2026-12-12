@@ -32,6 +32,7 @@ Continue with Facebook</button>
 <li>Read, reply to and hide comments on its posts and media.</li>
 <li>Read Page and Instagram insights.</li>
 <li>Publish posts you write to the Page and the Instagram account.</li>
+<li>If you connect Threads (separately, in Settings): publish to your Threads profile, read and manage replies and mentions, and read Threads insights.</li>
 <li>Read the Page's Lead Ads forms and the leads people send through them.</li>
 <li>Read the business portfolio that owns the Page, to show its Pages, Instagram accounts and verification status.</li>
 </ul>
@@ -47,6 +48,7 @@ Continue with Facebook</button>
 <button data-view="publish">Publish</button>
 <button data-view="comments">Comments</button>
 <button data-view="insights">Insights</button>
+<button data-view="threads">Threads</button>
 <button data-view="leads">Leads</button>
 <button data-view="business">Business</button>
 <button data-view="activity">Live activity</button>
@@ -85,10 +87,20 @@ Continue with Facebook</button>
 <div style="display:grid;gap:6px"><b>Photo</b>
 <div class="row"><input type="file" id="pub-file" accept="image/*"><span class="muted" style="font-size:14px">or a link</span><input type="url" id="pub-url" placeholder="https://…" style="flex:1;min-width:200px"></div>
 <img id="pub-preview" alt="" hidden style="max-width:240px;border-radius:10px"></div>
-<div class="row"><b>Publish to</b><label class="row"><input type="checkbox" id="pub-fb" checked> Facebook Page</label><label class="row"><input type="checkbox" id="pub-ig"> Instagram</label></div>
+<div class="row"><b>Publish to</b><label class="row"><input type="checkbox" id="pub-fb" checked> Facebook Page</label><label class="row"><input type="checkbox" id="pub-ig"> Instagram</label><label class="row"><input type="checkbox" id="pub-th"> Threads</label></div>
 <div class="row"><button class="btn" id="pub-go">Publish now</button><span class="muted" id="pub-quota" style="font-size:14px"></span></div>
 <div id="pub-result"></div>
 </form>
+</section>
+
+<section data-panel="threads" hidden>
+<div class="row" style="justify-content:space-between;margin-bottom:12px"><h2 style="margin:0">Threads</h2><span id="th-who" class="muted"></span></div>
+<p id="th-need" class="notice" hidden>Connect your Threads profile in <a href="#" data-go="settings">Settings</a>.</p>
+<div class="grid" id="th-insights" style="margin-bottom:16px"></div>
+<h3 style="margin:0 0 8px">Your threads and replies</h3>
+<div class="panel" id="th-posts" style="margin-bottom:16px"></div>
+<h3 style="margin:0 0 8px">Mentions</h3>
+<div class="panel" id="th-mentions"></div>
 </section>
 
 <section data-panel="leads" hidden>
@@ -142,6 +154,11 @@ Continue with Facebook</button>
 <p class="muted">Aurora subscribes to your Page's webhooks, so new messages and comments arrive without reloading. Turn this off and you only see them after opening the inbox again.</p>
 <div class="row" style="margin-top:12px"><button class="btn ghost small" id="live-toggle" disabled>…</button><span class="muted" id="live-fields" style="font-size:13px"></span></div>
 </div>
+<div class="card" style="margin-bottom:16px">
+<div class="row" style="justify-content:space-between"><h3 style="margin:0">Threads</h3><span id="th-status" class="badge warn">Not connected</span></div>
+<p class="muted">Connect your Threads profile with Threads Login to publish to it and manage its replies, mentions and insights here.</p>
+<div class="row" style="margin-top:12px"><a class="btn small" id="th-connect" href="/api/aurora?a=threadsConnect">Connect Threads</a><button class="btn ghost small" id="th-disconnect" hidden>Disconnect Threads</button></div>
+</div>
 <div class="card">
 <h3>Your data</h3>
 <p class="muted">Remove your access tokens, Page list and stored notifications from Aurora. Your messages and comments stay on Facebook and Instagram.</p>
@@ -151,7 +168,7 @@ Continue with Facebook</button>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app/app.js?v=202612131100"></script>
+<script src="/app/app.js?v=202612131300"></script>
 <script src="/assets/visit.js" defer></script>
 </body>
 </html>

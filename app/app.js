@@ -83,6 +83,11 @@
           $('#who').innerHTML = `${p ? `<span class="badge fb">${esc(p.name)}</span>${p.ig ? `<span class="badge ig">@${esc(p.ig.username)}</span>` : ''}` : ''}<span class="muted">${esc(user.name)}</span>`;
           $('#need-page').hidden = !!p;
           renderPages();
+          $('#th-status').textContent = user.threads ? '@' + user.threads.username : 'Not connected';
+          $('#th-status').className = `badge ${user.threads ? 'ok' : 'warn'}`;
+          $('#th-connect').textContent = user.threads ? 'Reconnect Threads' : 'Connect Threads';
+          $('#th-disconnect').hidden = !user.threads;
+          $('#pub-th').disabled = !user.threads;
           show(p ? state.view : 'settings');
      }
 
@@ -91,7 +96,7 @@
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
           if (!page() && view !== 'settings' && view !== 'business') return;
-          ({ inbox: loadConversations, publish: loadPublish, leads: loadForms, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
+          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, leads: loadForms, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
      }
 
      // ---------- inbox ----------
@@ -199,7 +204,7 @@
 
      async function publish(event) {
           event.preventDefault();
-          const targets = [$('#pub-fb').checked && 'facebook', $('#pub-ig').checked && 'instagram'].filter(Boolean);
+          const targets = [$('#pub-fb').checked && 'facebook', $('#pub-ig').checked && 'instagram', $('#pub-th').checked && 'threads'].filter(Boolean);
           const btn = $('#pub-go');
           btn.disabled = true; btn.textContent = 'Publishing…';
           try {
@@ -207,7 +212,7 @@
                const file = $('#pub-file').files[0];
                if (file) image = (await api('upload', { method: 'POST', body: { data: await toJpeg(file) } })).url;
                const out = await api('publish', { method: 'POST', body: { text: $('#pub-text').value, image, targets } });
-               $('#pub-result').innerHTML = `<p class="notice">Published. ${out.facebook ? `<a href="${esc(out.facebook.link || '#')}" target="_blank" rel="noopener">See it on Facebook</a> ` : ''}${out.instagram ? `<a href="${esc(out.instagram.link || '#')}" target="_blank" rel="noopener">See it on Instagram</a>` : ''}</p>`;
+               $('#pub-result').innerHTML = `<p class="notice">Published. ${out.facebook ? `<a href="${esc(out.facebook.link || '#')}" target="_blank" rel="noopener">See it on Facebook</a> ` : ''}${out.instagram ? `<a href="${esc(out.instagram.link || '#')}" target="_blank" rel="noopener">See it on Instagram</a> ` : ''}${out.threads ? `<a href="${esc(out.threads.link || '#')}" target="_blank" rel="noopener">See it on Threads</a>` : ''}</p>`;
                toast('Post published');
                $('#publish-form').reset(); $('#pub-preview').hidden = true;
                loadPublish();
@@ -216,6 +221,33 @@
           } finally {
                btn.disabled = false; btn.textContent = 'Publish now';
           }
+     }
+
+
+     // ---------- threads ----------
+     async function loadThreads() {
+          const connected = !!state.user?.threads;
+          $('#th-need').hidden = connected;
+          $('#th-who').textContent = connected ? '@' + state.user.threads.username : '';
+          if (!connected) { $('#th-insights').innerHTML = $('#th-posts').innerHTML = $('#th-mentions').innerHTML = ''; return; }
+          const card = (title, value) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value ?? '–'}</div></div>`;
+          api('threadsInsights').then((d) => {
+               $('#th-insights').innerHTML = card('Followers', d.followers_count) + card('Views (28 days)', d.views) + card('Likes (28 days)', d.likes) + card('Replies (28 days)', d.replies);
+          }).catch((e) => { $('#th-insights').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; });
+          $('#th-posts').innerHTML = '<p class="muted" style="padding:16px">Loading…</p>';
+          api('threadsPosts').then((posts) => {
+               $('#th-posts').innerHTML = posts.length ? posts.map((p) => `<article class="post">
+                    ${p.image ? `<img src="${esc(p.image)}" alt="">` : '<div style="width:120px;height:120px;border-radius:10px;background:#e2e8f0"></div>'}
+                    <div><div class="row" style="justify-content:space-between"><span class="muted" style="font-size:13px">${when(p.at)}</span><span class="row">${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-size:13px">Open on Threads</a>` : ''}<button class="btn ghost small" data-thdel="${esc(p.id)}">Delete thread</button></span></div>
+                    <p style="margin:4px 0 8px">${esc(p.text) || '<span class="muted">(no text)</span>'}</p>
+                    ${p.replies.map((r) => `<div class="comment ${r.hidden ? 'hidden' : ''}"><div class="row" style="justify-content:space-between"><span><b>${esc(r.from)}</b> <span class="muted" style="font-size:12px">${when(r.at)}</span>${r.hidden ? ' <span class="badge warn">Hidden</span>' : ''}</span><button class="btn ghost small" data-thhide="${esc(r.id)}" data-hidden="${r.hidden ? 0 : 1}">${r.hidden ? 'Show' : 'Hide'}</button></div><div>${esc(r.text)}</div></div>`).join('') || '<p class="muted" style="font-size:14px">No replies yet.</p>'}
+                    <form class="row" data-threply="${esc(p.id)}" style="margin-top:6px"><input type="text" placeholder="Reply on Threads…" maxlength="500" style="flex:1"><button class="btn small">Reply</button></form></div></article>`).join('')
+                    : '<p class="muted" style="padding:16px">No threads yet. Publish one from Publish.</p>';
+          }).catch((e) => { $('#th-posts').innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`; });
+          api('threadsMentions').then((list) => {
+               $('#th-mentions').innerHTML = list.length ? list.map((m) => `<div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>@${esc(m.from)}</b> ${esc(m.text)} <span class="muted" style="font-size:12px">${when(m.at)}</span> ${m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" style="font-size:13px">Open</a>` : ''}</div>`).join('')
+                    : '<p class="muted" style="padding:16px">Nobody has mentioned this profile yet.</p>';
+          }).catch((e) => { $('#th-mentions').innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`; });
      }
 
      // ---------- leads ----------
@@ -373,6 +405,14 @@
                return loadPosts();
           }
           if (t.closest('#convs')) return openConversation(t);
+          if (t.dataset.thhide) {
+               try { await api('threadsHide', { method: 'POST', body: { id: t.dataset.thhide, hidden: t.dataset.hidden === '1' } }); toast(t.dataset.hidden === '1' ? 'Reply hidden' : 'Reply shown again'); return loadThreads(); } catch (e) { return toast(e.message, true); }
+          }
+          if (t.dataset.thdel) {
+               if (!confirm('Delete this thread from your Threads profile? This cannot be undone.')) return;
+               try { await api('threadsRemove', { method: 'POST', body: { id: t.dataset.thdel } }); toast('Thread deleted'); return loadThreads(); } catch (e) { return toast(e.message, true); }
+          }
+          if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }
           if (t.dataset.form) { $$('[data-form]').forEach((b) => (b.style.background = b === t ? 'var(--line)' : '')); return loadLeads(t.dataset.form); }
           if (t.dataset.delpost) {
                if (!confirm('Delete this post from your Facebook Page? This cannot be undone.')) return;
@@ -412,6 +452,12 @@
           const form = event.target;
           if (form.id === 'composer') return sendReply(event);
           if (form.id === 'publish-form') return publish(event);
+          if (form.dataset.threply) {
+               event.preventDefault();
+               const input = $('input', form);
+               if (!input.value.trim()) return;
+               try { await api('threadsReply', { method: 'POST', body: { id: form.dataset.threply, text: input.value.trim() } }); toast('Reply posted on Threads'); return loadThreads(); } catch (e) { return toast(e.message, true); }
+          }
           if (form.id === 'form-new') {
                event.preventDefault();
                try { await api('createLeadForm', { method: 'POST', body: { name: $('#form-name').value, privacy: $('#form-privacy').value } }); toast('Form created'); form.reset(); return loadForms(); } catch (e) { return toast(e.message, true); }
@@ -447,6 +493,8 @@
                $('#login-error').textContent = e.message;
                $('#login-error').hidden = false;
           }
+          const th = new URLSearchParams(location.search).get('threads');
+          if (th) { state.view = 'settings'; setTimeout(() => toast({ connected: 'Threads connected', cancelled: 'Threads was not connected', error: 'Threads could not be connected. Try again.' }[th] || th, th !== 'connected'), 800); history.replaceState(null, '', '/app'); }
           try {
                setUser(await api('me'));
           } catch {
