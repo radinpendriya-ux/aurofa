@@ -6,7 +6,7 @@
 <title>Aurora AI Agent | Inbox</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/assets/aurora.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/aurora.css?v=202612121536">
+<link rel="stylesheet" href="/assets/aurora.css?v=202612121545">
 </head>
 <body>
 <header class="top"><div class="wrap" style="max-width:none">
@@ -109,6 +109,11 @@ Continue with Facebook</button>
 <div id="pages" style="margin-top:12px;display:grid;gap:10px"></div>
 <div class="row" style="margin-top:12px"><button class="btn ghost small" id="refresh-pages">Refresh list</button><button class="btn ghost small" id="relogin">Change permissions</button></div>
 </div>
+<div class="card" id="live-card" style="margin-bottom:16px" hidden>
+<div class="row" style="justify-content:space-between"><h3 style="margin:0">Live updates</h3><span id="live-status" class="badge">Checking…</span></div>
+<p class="muted">Aurora subscribes to your Page's webhooks, so new messages and comments arrive without reloading. Turn this off and you only see them after opening the inbox again.</p>
+<div class="row" style="margin-top:12px"><button class="btn ghost small" id="live-toggle" disabled>…</button><span class="muted" id="live-fields" style="font-size:13px"></span></div>
+</div>
 <div class="card">
 <h3>Your data</h3>
 <p class="muted">Remove your access tokens, Page list and stored notifications from Aurora. Your messages and comments stay on Facebook and Instagram.</p>
@@ -118,6 +123,6 @@ Continue with Facebook</button>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app/app.js?v=202612121536"></script>
+<script src="/app/app.js?v=202612121545"></script>
 </body>
 </html>

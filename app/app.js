@@ -91,7 +91,7 @@
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
           if (!page() && view !== 'settings' && view !== 'business') return;
-          ({ inbox: loadConversations, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: () => {} })[view]();
+          ({ inbox: loadConversations, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
      }
 
      // ---------- inbox ----------
@@ -249,6 +249,21 @@
      }
 
      // ---------- settings ----------
+     function showLive(live) {
+          $('#live-status').textContent = live.on ? 'On' : 'Off';
+          $('#live-status').className = `badge ${live.on ? 'ok' : 'warn'}`;
+          $('#live-toggle').textContent = live.on ? 'Turn off live updates' : 'Turn on live updates';
+          $('#live-toggle').dataset.on = live.on ? '1' : '0';
+          $('#live-toggle').disabled = false;
+          $('#live-fields').textContent = live.on ? `Subscribed to: ${live.fields.join(', ')}` : '';
+     }
+
+     async function loadLive() {
+          $('#live-card').hidden = !page();
+          if (!page()) return;
+          try { showLive(await api('live')); } catch (e) { $('#live-status').textContent = 'Unknown'; $('#live-fields').textContent = e.message; }
+     }
+
      function renderPages() {
           const box = $('#pages');
           const pages = state.user?.pages || [];
@@ -294,6 +309,12 @@
                return;
           }
           if (t.id === 'fb-login' || t.id === 'relogin') return login();
+          if (t.id === 'live-toggle') {
+               const on = t.dataset.on !== '1';
+               t.disabled = true;
+               try { showLive(await api('setLive', { method: 'POST', body: { on } })); toast(on ? 'Live updates are on' : 'Live updates are off'); } catch (e) { t.disabled = false; toast(e.message, true); }
+               return;
+          }
           if (t.id === 'refresh-pages') { try { setUser(await api('refreshPages', { method: 'POST' })); toast('Page list refreshed'); } catch (e) { toast(e.message, true); } return; }
           if (t.id === 'logout') { await api('logout', { method: 'POST' }).catch(() => {}); return showSignIn(); }
           if (t.id === 'delete-data') {

@@ -126,13 +126,24 @@ const actions = {
     async select(req, res, uid, user) {
         const page = (user.pages || []).find((p) => p.id === String(req.body?.pageId));
         if (!page) throw Object.assign(new Error('Page not found'), { status: 404 });
-        await graph(`${page.id}/subscribed_apps`, page.token, {
-            method: 'POST',
-            params: { subscribed_fields: 'messages,messaging_postbacks,message_echoes,feed' },
-        });
+        await subscribePage(page);
         user.selected = page.id;
         await saveUser(uid, user);
         return publicUser(user);
+    },
+
+    // Live updates (pages_manage_metadata): is this app subscribed to the Page's webhooks, and switch it on or off.
+    async live(req, res, uid, user) {
+        const page = mustPage(user);
+        const apps = (await graph(`${page.id}/subscribed_apps`, page.token, { params: { fields: 'id,subscribed_fields' } })).data || [];
+        const mine = apps.find((a) => String(a.id) === APP_ID);
+        return { on: !!mine, fields: mine?.subscribed_fields || [] };
+    },
+    async setLive(req, res, uid, user) {
+        const page = mustPage(user);
+        if (req.body?.on) await subscribePage(page);
+        else await graph(`${page.id}/subscribed_apps`, page.token, { method: 'DELETE' });
+        return actions.live(req, res, uid, user);
     },
 
     async conversations(req, res, uid, user) {
@@ -337,6 +348,11 @@ async function recentInstagramConversations(page) {
     return found.filter(Boolean);
 }
 
+const subscribePage = (page) => graph(`${page.id}/subscribed_apps`, page.token, {
+    method: 'POST',
+    params: { subscribed_fields: 'messages,messaging_postbacks,message_echoes,feed' },
+});
+
 async function fetchPages(token) {
     const data = await graph('me/accounts', token, { params: { fields: 'id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}', limit: 50 } });
     return (data.data || []).map((p) => ({
@@ -369,7 +385,7 @@ export default async function handler(req, res) {
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'events'];
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) return res.json(await action(req, res));
