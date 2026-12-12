@@ -191,8 +191,10 @@ const actions = {
         if (req.query.platform === 'instagram') {
             if (!page.ig) return [];
             const data = await graph(`${page.ig.id}/media`, page.token, {
-                params: { fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count,comments.limit(10){id,text,username,timestamp,hidden,replies{id,text,username}}', limit: 10 },
+                params: { fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count,comments.limit(10){id,text,username,timestamp,hidden,replies{id,text,username}}', limit: 10, ...(req.query.after ? { after: String(req.query.after).slice(0, 500) } : {}) },
             });
+            // Older posts: the caller sends this cursor back as `after`.
+            if (data.paging?.next) res.setHeader('X-After', data.paging.cursors.after);
             const hidden = await hiddenInstagramComments(page);
             return (data.data || []).map((m) => {
                 const shown = m.comments?.data || [];
