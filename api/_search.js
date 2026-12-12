@@ -62,6 +62,8 @@ export async function searchReport(from, to, identity) {
         await kv.set(cacheKey, report, { ex: 3600 });
         return report;
     } catch (error) {
+        // Google has not let the reader account in yet (its form refuses service accounts for now).
+        if (/sufficient permission/i.test(error.message)) return { connected: false };
         return { connected: true, error: error.message };
     }
 }
