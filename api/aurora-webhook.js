@@ -57,6 +57,11 @@ export default async function handler(req, res) {
     // WhatsApp numbers of Aurora's clients (the app's default callback). YAIJ's own numbers never come here: each of
     // their accounts is subscribed with its own callback to core.yaij.id. Kept per number, last 200 events, 30 days.
     if (body.object === 'whatsapp_business_account') {
+        // Asista (asista.id, Aurora's other product) received these before aurofa.com took the app's callback: it still
+        // gets every WhatsApp event, byte for byte with Meta's own signature, so its clients keep working.
+        const relay = fetch('https://asista.id/api/webhooks/whatsapp', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': req.headers['x-hub-signature-256'] }, body: raw, signal: AbortSignal.timeout(8000) })
+            .then((r) => { if (!r.ok) console.error('asista relay', r.status); })
+            .catch((error) => console.error('asista relay failed', error.message));
         for (const entry of body.entry || []) {
             for (const change of entry.changes || []) {
                 const v = change.value || {};
@@ -72,6 +77,7 @@ export default async function handler(req, res) {
                 if (items.length) { await kv.ltrim(key, 0, 199); await kv.expire(key, 30 * 86400); }
             }
         }
+        await relay;
         return res.status(200).json({ ok: true });
     }
 
