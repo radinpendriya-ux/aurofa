@@ -249,11 +249,12 @@ const actions = {
         const connected = new Set((user.pages || []).flatMap((p) => [p.id, p.ig?.id]).filter(Boolean));
         const list = (path, fields) => graph(path, user.token, { params: { fields, limit: 50 } }).then((r) => r.data || []).catch(() => null);
         return Promise.all(chosen.slice(0, 10).map(async (b) => {
-            const [owned, client, instagram] = await Promise.all([
-                list(`${b.id}/owned_pages`, 'id,name'),
+            const [owned, client] = await Promise.all([
+                list(`${b.id}/owned_pages`, 'id,name,instagram_business_account{id,username}'),
                 list(`${b.id}/client_pages`, 'id,name'),
-                list(`${b.id}/instagram_business_accounts`, 'id,username'),
             ]);
+            // The Instagram professional accounts linked to the Pages this business owns.
+            const instagram = owned && owned.map((p) => p.instagram_business_account).filter(Boolean);
             const asset = (a) => ({ id: a.id, name: a.name || (a.username ? `@${a.username}` : a.id), connected: connected.has(a.id), selected: a.id === user.selected });
             return {
                 id: b.id, name: b.name, verification: b.verification_status || null,
