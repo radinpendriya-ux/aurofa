@@ -240,7 +240,7 @@
                     ${p.image ? `<img src="${esc(p.image)}" alt="">` : '<div style="width:120px;height:120px;border-radius:10px;background:#e2e8f0"></div>'}
                     <div><div class="row" style="justify-content:space-between"><span class="muted" style="font-size:13px">${when(p.at)}</span><span class="row">${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-size:13px">Open on Threads</a>` : ''}<button class="btn ghost small" data-thdel="${esc(p.id)}">Delete thread</button></span></div>
                     <p style="margin:4px 0 8px">${esc(p.text) || '<span class="muted">(no text)</span>'}</p>
-                    ${p.replies.map((r) => `<div class="comment ${r.hidden ? 'hidden' : ''}"><div class="row" style="justify-content:space-between"><span><b>${esc(r.from)}</b> <span class="muted" style="font-size:12px">${when(r.at)}</span>${r.hidden ? ' <span class="badge warn">Hidden</span>' : ''}</span><button class="btn ghost small" data-thhide="${esc(r.id)}" data-hidden="${r.hidden ? 0 : 1}">${r.hidden ? 'Show' : 'Hide'}</button></div><div>${esc(r.text)}</div></div>`).join('') || '<p class="muted" style="font-size:14px">No replies yet.</p>'}
+                    ${p.replies.map((r) => `<div class="comment ${r.hidden ? 'hidden' : ''}"><div class="row" style="justify-content:space-between"><span><b>${esc(r.from)}</b> <span class="muted" style="font-size:12px">${when(r.at)}</span>${r.hidden ? ' <span class="badge warn">Hidden</span>' : ''}</span><span class="row">${r.from === state.user.threads.username ? `<button class="btn ghost small" data-thdel="${esc(r.id)}">Delete</button>` : `<button class="btn ghost small" data-thhide="${esc(r.id)}" data-hidden="${r.hidden ? 0 : 1}">${r.hidden ? 'Show' : 'Hide'}</button>`}</span></div><div>${esc(r.text)}</div></div>`).join('') || '<p class="muted" style="font-size:14px">No replies yet.</p>'}
                     <form class="row" data-threply="${esc(p.id)}" style="margin-top:6px"><input type="text" placeholder="Reply on Threads…" maxlength="500" style="flex:1"><button class="btn small">Reply</button></form></div></article>`).join('')
                     : '<p class="muted" style="padding:16px">No threads yet. Publish one from Publish.</p>';
           }).catch((e) => { $('#th-posts').innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`; });
@@ -409,7 +409,7 @@
                try { await api('threadsHide', { method: 'POST', body: { id: t.dataset.thhide, hidden: t.dataset.hidden === '1' } }); toast(t.dataset.hidden === '1' ? 'Reply hidden' : 'Reply shown again'); return loadThreads(); } catch (e) { return toast(e.message, true); }
           }
           if (t.dataset.thdel) {
-               if (!confirm('Delete this thread from your Threads profile? This cannot be undone.')) return;
+               if (!confirm('Delete this from your Threads profile? This cannot be undone.')) return;
                try { await api('threadsRemove', { method: 'POST', body: { id: t.dataset.thdel } }); toast('Thread deleted'); return loadThreads(); } catch (e) { return toast(e.message, true); }
           }
           if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }
