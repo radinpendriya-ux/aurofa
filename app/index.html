@@ -6,7 +6,7 @@
 <title>Aurora AI Agent | Inbox</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/assets/aurora.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/aurora.css?v=202612121531">
+<link rel="stylesheet" href="/assets/aurora.css?v=202612121536">
 </head>
 <body>
 <header class="top"><div class="wrap" style="max-width:none">
@@ -31,7 +31,7 @@ Continue with Facebook</button>
 <li>Read and reply to Messenger and Instagram Direct messages of that Page and account.</li>
 <li>Read, reply to and hide comments on its posts and media.</li>
 <li>Read Page and Instagram insights.</li>
-<li>Access to the business that owns the Page, so the Page and Instagram account can be selected.</li>
+<li>Read the business portfolio that owns the Page, to show its Pages, Instagram accounts and verification status.</li>
 </ul>
 <p>Every reply is written and sent by you. You can remove access at any time. <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms</a></p>
 </div>
@@ -44,6 +44,7 @@ Continue with Facebook</button>
 <button data-view="inbox" aria-current="page">Inbox</button>
 <button data-view="comments">Comments</button>
 <button data-view="insights">Insights</button>
+<button data-view="business">Business</button>
 <button data-view="activity">Live activity</button>
 <button data-view="settings">Settings</button>
 </aside>
@@ -88,6 +89,12 @@ Continue with Facebook</button>
 <div class="grid" id="insights"></div>
 </section>
 
+<section data-panel="business" hidden>
+<h2 style="margin:0 0 6px">Business</h2>
+<p class="muted" style="margin:0 0 12px">The business portfolios you chose when signing in, the Pages and Instagram accounts they own, and what is already connected to Aurora.</p>
+<div id="business" style="display:grid;gap:14px"></div>
+</section>
+
 <section data-panel="activity" hidden>
 <h2 style="margin:0 0 6px">Live activity</h2>
 <p class="muted" style="margin:0 0 12px">New messages and comments Meta sent to Aurora through webhooks, newest first.</p>
@@ -111,6 +118,6 @@ Continue with Facebook</button>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app/app.js?v=202612121531"></script>
+<script src="/app/app.js?v=202612121536"></script>
 </body>
 </html>

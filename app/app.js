@@ -90,8 +90,8 @@
           state.view = view;
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
-          if (!page() && view !== 'settings') return;
-          ({ inbox: loadConversations, comments: loadPosts, insights: loadInsights, activity: loadEvents, settings: () => {} })[view]();
+          if (!page() && view !== 'settings' && view !== 'business') return;
+          ({ inbox: loadConversations, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: () => {} })[view]();
      }
 
      // ---------- inbox ----------
@@ -208,6 +208,28 @@
                          + card('Instagram reach (28 days, daily total)', sum(data.instagram.metrics || [], 'reach')?.toLocaleString('en-US'), `${data.instagram.media} posts`);
                }
                box.innerHTML = html;
+          } catch (e) {
+               box.innerHTML = `<p class="notice error">${esc(e.message)}</p>`;
+          }
+     }
+
+     // ---------- business ----------
+     async function loadBusiness() {
+          const box = $('#business');
+          box.innerHTML = '<p class="muted">Loading…</p>';
+          const assets = (title, rows) => `<div><p class="muted" style="margin:0 0 6px;font-weight:600">${title}</p>${
+               rows === null ? '<p class="muted" style="margin:0">Not available with the current permissions.</p>'
+               : rows.length ? rows.map((a) => `<div class="row" style="justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin-bottom:6px"><span><b>${esc(a.name)}</b><br><span class="muted" style="font-size:12px">ID ${esc(a.id)}</span></span>${a.connected ? '<span class="badge ok">Connected to Aurora</span>' : '<span class="badge warn">Not connected</span>'}</div>`).join('')
+               : '<p class="muted" style="margin:0">None</p>'}</div>`;
+          const status = { verified: ['ok', 'Verified business'], not_verified: ['warn', 'Not verified'], pending: ['warn', 'Verification pending'], rejected: ['warn', 'Not verified'], failed: ['warn', 'Not verified'] };
+          try {
+               const list = await api('business');
+               box.innerHTML = list.length ? list.map((b) => {
+                    const [tone, label] = status[b.verification] || ['warn', 'Verification unknown'];
+                    return `<div class="card"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div><h3 style="margin:0">${esc(b.name)}</h3><span class="muted" style="font-size:13px">Business ID ${esc(b.id)}</span></div><span class="badge ${tone}">${label}</span></div>
+                    <div class="grid">${assets('Facebook Pages', b.pages)}${assets('Instagram accounts', b.instagram)}${b.clientPages?.length ? assets('Pages shared by clients', b.clientPages) : ''}</div></div>`;
+               }).join('') + '<p class="muted" style="margin:0;font-size:14px">To connect another Page, open Settings and press “Change permissions”.</p>'
+                    : '<p class="muted">No business was chosen when signing in.</p>';
           } catch (e) {
                box.innerHTML = `<p class="notice error">${esc(e.message)}</p>`;
           }

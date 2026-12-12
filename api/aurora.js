@@ -237,6 +237,31 @@ const actions = {
         return out;
     },
 
+    // Business screen (business_management): the portfolios chosen at sign-in, the Pages and Instagram accounts each one
+    // owns, and which of them this person already connected to Aurora. Read only.
+    async business(req, res, uid, user) {
+        const debug = await graph('debug_token', `${APP_ID}|${APP_SECRET}`, { params: { input_token: user.token } });
+        const scope = (debug.data?.granular_scopes || []).find((g) => g.scope === 'business_management');
+        if (!scope) throw Object.assign(new Error('Business access was not granted. Press "Change permissions" in Settings to add it.'), { status: 403 });
+        const all = (await graph('me/businesses', user.token, { params: { fields: 'id,name,verification_status', limit: 50 } })).data || [];
+        // No target_ids = every business was allowed.
+        const chosen = scope.target_ids?.length ? all.filter((b) => scope.target_ids.includes(b.id)) : all;
+        const connected = new Set((user.pages || []).flatMap((p) => [p.id, p.ig?.id]).filter(Boolean));
+        const list = (path, fields) => graph(path, user.token, { params: { fields, limit: 50 } }).then((r) => r.data || []).catch(() => null);
+        return Promise.all(chosen.slice(0, 10).map(async (b) => {
+            const [owned, client, instagram] = await Promise.all([
+                list(`${b.id}/owned_pages`, 'id,name'),
+                list(`${b.id}/client_pages`, 'id,name'),
+                list(`${b.id}/instagram_business_accounts`, 'id,username'),
+            ]);
+            const asset = (a) => ({ id: a.id, name: a.name || (a.username ? `@${a.username}` : a.id), connected: connected.has(a.id), selected: a.id === user.selected });
+            return {
+                id: b.id, name: b.name, verification: b.verification_status || null,
+                pages: owned && owned.map(asset), clientPages: client && client.map(asset), instagram: instagram && instagram.map(asset),
+            };
+        }));
+    },
+
     // Latest webhook events for the selected Page (filled by api/aurora-webhook.js).
     async events(req, res, uid, user) {
         const page = mustPage(user);
@@ -326,7 +351,7 @@ export default async function handler(req, res) {
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'events'];
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'events'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) return res.json(await action(req, res));
