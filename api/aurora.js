@@ -4,6 +4,8 @@
 // insights. Tokens live encrypted in Vercel KV, keyed by the Facebook user; the browser only holds a signed session.
 import { kv } from '@vercel/kv';
 import crypto from 'node:crypto';
+import { searchReport } from './_search.js';
+import { today } from './visit.js';
 
 const GRAPH = 'https://graph.facebook.com/v26.0';
 const APP_ID = process.env.AURORA_APP_ID || '1211180407761002';
@@ -286,6 +288,37 @@ const actions = {
         return (await kv.lrange(`aurora:events:${page.id}`, 0, 19)) || [];
     },
 
+    // Website traffic of aurofa.com for its owner (AURORA_OWNER_IDS, the app-scoped Facebook ids), shown on /traffic.
+    async traffic(req, res, uid) {
+        if (!isOwner(uid)) throw Object.assign(new Error('Halaman ini hanya untuk pemilik aurofa.com.'), { status: 403 });
+        const days = [7, 28, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 28;
+        // This period and the one before it, to show the change.
+        const dates = Array.from({ length: days * 2 }, (_, i) => today(days * 2 - 1 - i));
+        const pipe = kv.pipeline();
+        dates.forEach((d) => { pipe.hgetall(`visit:${d}`); pipe.pfcount(`visitors:${d}`); });
+        const rows = await pipe.exec();
+        const daily = dates.map((date, i) => ({ date, counts: rows[i * 2] || {}, visitors: rows[i * 2 + 1] || 0 }));
+        const sum = (list) => {
+            const out = { views: 0, visitors: 0, page: {}, source: {}, country: {}, device: {}, click: {} };
+            for (const day of list) {
+                out.visitors += day.visitors;
+                for (const [field, value] of Object.entries(day.counts)) {
+                    if (field === 'views') { out.views += Number(value); continue; }
+                    const at = field.indexOf(':');
+                    const group = out[field.slice(0, at)];
+                    if (group) group[field.slice(at + 1)] = (group[field.slice(at + 1)] || 0) + Number(value);
+                }
+            }
+            return out;
+        };
+        const [search, searchBefore] = await Promise.all([searchReport(today(days + 1), today(2)), searchReport(today(days * 2 + 1), today(days + 2))]);
+        return {
+            days, from: dates[days], to: dates.at(-1), now: sum(daily.slice(days)), before: sum(daily.slice(0, days)),
+            daily: daily.slice(days).map((d) => ({ date: d.date, views: Number(d.counts.views || 0), visitors: d.visitors })),
+            search, searchBefore: searchBefore.total || null,
+        };
+    },
+
     async logout(req, res) {
         setSession(res, null);
         return { ok: true };
@@ -361,6 +394,8 @@ async function fetchPages(token) {
     }));
 }
 
+const isOwner = (uid) => String(process.env.AURORA_OWNER_IDS || '').split(',').map((v) => v.trim()).filter(Boolean).includes(String(uid));
+
 function publicUser(user) {
     return {
         id: user.id, name: user.name, selected: user.selected,
@@ -385,7 +420,7 @@ export default async function handler(req, res) {
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events'];
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) return res.json(await action(req, res));

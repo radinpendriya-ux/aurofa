@@ -1,3 +1,12 @@
 {
-  "cleanUrls": true
+  "cleanUrls": true,
+  "redirects": [
+    { "source": "/produk", "destination": "/syafaa/produk", "permanent": true },
+    { "source": "/gallery", "destination": "/syafaa/gallery", "permanent": true },
+    { "source": "/faq", "destination": "/syafaa/faq", "permanent": true },
+    { "source": "/pengaturan", "destination": "/syafaa/pengaturan", "permanent": true },
+    { "source": "/kontak", "destination": "/syafaa", "permanent": true },
+    { "source": "/testimoni", "destination": "/syafaa", "permanent": true },
+    { "source": "/privacy-policy", "destination": "/privacy", "permanent": true }
+  ]
 }
