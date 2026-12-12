@@ -1,0 +1,72 @@
+// Aurora AI Agent webhooks (Meta app 1211180407761002): Page (Messenger, feed) and Instagram (messages, comments)
+// events for the Pages businesses connected in /app, kept as a short list per Page so the inbox shows them live.
+// ?deletion=1 is Meta's data deletion callback (signed_request): everything Aurora keeps for that user is removed.
+import { kv } from '@vercel/kv';
+import crypto from 'node:crypto';
+
+const APP_SECRET = process.env.AURORA_APP_SECRET;
+const VERIFY_TOKEN = process.env.AURORA_VERIFY_TOKEN;
+
+async function rawBody(req) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    return Buffer.concat(chunks);
+}
+
+function validSignature(raw, header) {
+    if (!APP_SECRET || !header?.startsWith('sha256=')) return false;
+    const good = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex');
+    return good.length === header.length && crypto.timingSafeEqual(Buffer.from(good), Buffer.from(header));
+}
+
+function parseSignedRequest(signed) {
+    const [sig, payload] = String(signed || '').split('.');
+    if (!sig || !payload) return null;
+    const expected = crypto.createHmac('sha256', APP_SECRET).update(payload).digest('base64url');
+    if (expected !== sig) return null;
+    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+}
+
+async function remember(pageId, event) {
+    const key = `aurora:events:${pageId}`;
+    await kv.lpush(key, { ...event, at: new Date().toISOString() });
+    await kv.ltrim(key, 0, 49);
+}
+
+export default async function handler(req, res) {
+    if (req.method === 'GET') {
+        const ok = req.query['hub.mode'] === 'subscribe' && VERIFY_TOKEN && req.query['hub.verify_token'] === VERIFY_TOKEN;
+        return ok ? res.status(200).send(req.query['hub.challenge']) : res.status(403).send('Forbidden');
+    }
+    if (req.method !== 'POST') return res.status(405).end();
+    const raw = await rawBody(req);
+
+    if (req.query.deletion) {
+        const params = new URLSearchParams(raw.toString('utf8'));
+        const data = parseSignedRequest(params.get('signed_request'));
+        if (!data?.user_id) return res.status(400).json({ error: 'Invalid signed_request' });
+        const code = crypto.randomBytes(8).toString('hex');
+        // The user id Meta sends is app-scoped: the same id /app stored the user under.
+        await kv.del(`aurora:user:${data.user_id}`);
+        await kv.set(`aurora:deletion:${code}`, { user: data.user_id, at: new Date().toISOString() }, { ex: 60 * 60 * 24 * 90 });
+        return res.json({ url: `https://www.aurofa.com/data-deletion?code=${code}`, confirmation_code: code });
+    }
+
+    if (!validSignature(raw, req.headers['x-hub-signature-256'])) return res.status(403).json({ error: 'Invalid signature' });
+    const body = JSON.parse(raw.toString('utf8') || '{}');
+    for (const entry of body.entry || []) {
+        // Instagram events carry the Instagram account id; the inbox files them under its Page.
+        const pageId = body.object === 'instagram' ? await kv.get(`aurora:ig:${entry.id}`) : entry.id;
+        if (!pageId) continue;
+        const platform = body.object === 'instagram' ? 'instagram' : 'messenger';
+        for (const m of entry.messaging || []) {
+            if (m.message && !m.message.is_echo) await remember(pageId, { type: 'message', platform, from: m.sender?.id, text: m.message.text || '[attachment]' });
+        }
+        for (const change of entry.changes || []) {
+            const v = change.value || {};
+            if (change.field === 'feed' && v.item === 'comment' && v.verb === 'add') await remember(pageId, { type: 'comment', platform: 'facebook', from: v.from?.name, text: v.message || '' });
+            if (change.field === 'comments') await remember(pageId, { type: 'comment', platform: 'instagram', from: v.from?.username, text: v.text || '' });
+        }
+    }
+    return res.status(200).json({ ok: true });
+}
