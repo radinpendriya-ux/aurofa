@@ -31,6 +31,8 @@ Continue with Facebook</button>
 <li>Read and reply to Messenger and Instagram Direct messages of that Page and account.</li>
 <li>Read, reply to and hide comments on its posts and media.</li>
 <li>Read Page and Instagram insights.</li>
+<li>Publish posts you write to the Page and the Instagram account.</li>
+<li>Read the Page's Lead Ads forms and the leads people send through them.</li>
 <li>Read the business portfolio that owns the Page, to show its Pages, Instagram accounts and verification status.</li>
 </ul>
 <p>Every reply is written and sent by you. You can remove access at any time. <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms</a></p>
@@ -42,8 +44,10 @@ Continue with Facebook</button>
 <div id="shell" class="app" hidden>
 <aside class="side" aria-label="Sections">
 <button data-view="inbox" aria-current="page">Inbox</button>
+<button data-view="publish">Publish</button>
 <button data-view="comments">Comments</button>
 <button data-view="insights">Insights</button>
+<button data-view="leads">Leads</button>
 <button data-view="business">Business</button>
 <button data-view="activity">Live activity</button>
 <button data-view="settings">Settings</button>
@@ -70,6 +74,29 @@ Continue with Facebook</button>
 <label class="row muted" style="width:100%;font-size:14px"><input type="checkbox" id="human"> Human agent reply (the customer wrote more than 24 hours ago; allowed up to 7 days)</label>
 </form>
 </div>
+</div>
+</section>
+
+<section data-panel="publish" hidden>
+<h2 style="margin:0 0 6px">Publish</h2>
+<p class="muted" style="margin:0 0 12px">Write a post once and publish it to your Facebook Page, your Instagram account, or both. Instagram posts need a photo.</p>
+<form class="card" id="publish-form" style="display:grid;gap:12px;max-width:720px">
+<label style="display:grid;gap:6px"><b>Caption</b><textarea id="pub-text" rows="5" maxlength="2200" placeholder="What do you want to tell your customers?"></textarea></label>
+<div style="display:grid;gap:6px"><b>Photo</b>
+<div class="row"><input type="file" id="pub-file" accept="image/*"><span class="muted" style="font-size:14px">or a link</span><input type="url" id="pub-url" placeholder="https://…" style="flex:1;min-width:200px"></div>
+<img id="pub-preview" alt="" hidden style="max-width:240px;border-radius:10px"></div>
+<div class="row"><b>Publish to</b><label class="row"><input type="checkbox" id="pub-fb" checked> Facebook Page</label><label class="row"><input type="checkbox" id="pub-ig"> Instagram</label></div>
+<div class="row"><button class="btn" id="pub-go">Publish now</button><span class="muted" id="pub-quota" style="font-size:14px"></span></div>
+<div id="pub-result"></div>
+</form>
+</section>
+
+<section data-panel="leads" hidden>
+<h2 style="margin:0 0 6px">Leads</h2>
+<p class="muted" style="margin:0 0 12px">People who filled in your Page's Lead Ads instant forms. New leads also appear in Live activity.</p>
+<div class="grid" style="grid-template-columns:minmax(220px,1fr) 2fr;align-items:start">
+<div class="panel" id="forms"></div>
+<div class="panel" id="leads"><p class="muted" style="padding:16px">Choose a form to see its leads.</p></div>
 </div>
 </section>
 
@@ -123,7 +150,7 @@ Continue with Facebook</button>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app/app.js?v=202612121548"></script>
+<script src="/app/app.js?v=202612131000"></script>
 <script src="/assets/visit.js" defer></script>
 </body>
 </html>

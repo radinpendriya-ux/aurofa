@@ -321,6 +321,97 @@ const actions = {
         };
     },
 
+    // ---------- Publish (pages_manage_posts, instagram_content_publish) ----------
+    // A photo the business picked in the browser (already resized to a JPEG there). Kept one day under a random id so
+    // Facebook and Instagram can fetch it from a public URL while publishing; nothing else links to it.
+    async upload(req, res, uid) {
+        const data = String(req.body?.data || '');
+        if (!/^[A-Za-z0-9+/=]+$/.test(data) || data.length > 1_000_000) throw Object.assign(new Error('Send a JPEG under 700 KB.'), { status: 400 });
+        const raw = Buffer.from(data, 'base64');
+        if (raw[0] !== 0xff || raw[1] !== 0xd8) throw Object.assign(new Error('Only JPEG images.'), { status: 400 });
+        const id = crypto.randomBytes(16).toString('hex');
+        await kv.set(`aurora:media:${id}`, data, { ex: 86400 });
+        return { url: `https://${req.headers.host}/api/aurora?a=media&id=${id}` };
+    },
+
+    // Public: serves an uploaded photo to Facebook / Instagram while they publish it.
+    async media(req, res) {
+        const id = String(req.query.id || '');
+        const data = /^[a-f0-9]{32}$/.test(id) ? await kv.get(`aurora:media:${id}`) : null;
+        if (!data) { res.status(404).end(); return undefined; }
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.end(Buffer.from(String(data), 'base64'));
+        return undefined;
+    },
+
+    // Post to the Facebook Page and/or the linked Instagram account. Instagram needs a photo; Facebook takes text alone.
+    async publish(req, res, uid, user) {
+        const page = mustPage(user);
+        const text = String(req.body?.text || '').trim().slice(0, 2200);
+        const image = String(req.body?.image || '').trim();
+        const targets = [].concat(req.body?.targets || []).filter((t) => t === 'facebook' || t === 'instagram');
+        if (!targets.length) throw Object.assign(new Error('Choose Facebook, Instagram or both.'), { status: 400 });
+        if (image && !/^https:\/\//.test(image)) throw Object.assign(new Error('The photo must be an https:// link.'), { status: 400 });
+        if (!text && !image) throw Object.assign(new Error('Write a caption or add a photo.'), { status: 400 });
+        const out = {};
+        if (targets.includes('instagram')) {
+            if (!page.ig) throw Object.assign(new Error('No Instagram professional account is linked to this Page.'), { status: 400 });
+            if (!image) throw Object.assign(new Error('Instagram posts need a photo.'), { status: 400 });
+            const container = await graph(`${page.ig.id}/media`, page.token, { method: 'POST', params: { image_url: image, caption: text } });
+            for (let i = 0; i < 10; i++) {
+                const state = await graph(container.id, page.token, { params: { fields: 'status_code' } });
+                if (state.status_code === 'FINISHED') break;
+                if (state.status_code === 'ERROR') throw Object.assign(new Error('Instagram could not process the photo.'), { status: 400 });
+                await new Promise((r) => setTimeout(r, 1500));
+            }
+            const done = await graph(`${page.ig.id}/media_publish`, page.token, { method: 'POST', params: { creation_id: container.id } });
+            const media = await graph(done.id, page.token, { params: { fields: 'permalink' } }).catch(() => ({}));
+            out.instagram = { id: done.id, link: media.permalink || null };
+        }
+        if (targets.includes('facebook')) {
+            const done = image
+                ? await graph(`${page.id}/photos`, page.token, { method: 'POST', params: { url: image, caption: text } })
+                : await graph(`${page.id}/feed`, page.token, { method: 'POST', params: { message: text } });
+            const id = done.post_id || done.id;
+            const post = await graph(id, page.token, { params: { fields: 'permalink_url' } }).catch(() => ({}));
+            out.facebook = { id, link: post.permalink_url || null };
+        }
+        return out;
+    },
+
+    // How many Instagram posts the account may still publish today (Meta allows a limited number per 24 hours).
+    async publishLimit(req, res, uid, user) {
+        const page = mustPage(user);
+        if (!page.ig) return null;
+        const data = await graph(`${page.ig.id}/content_publishing_limit`, page.token, { params: { fields: 'config,quota_usage' } });
+        const row = data.data?.[0] || {};
+        return { used: row.quota_usage ?? 0, total: row.config?.quota_total ?? null };
+    },
+
+    // Delete a Facebook Page post the business published (for example one posted by mistake).
+    async deletePost(req, res, uid, user) {
+        const page = mustPage(user);
+        const id = String(req.body?.id || '');
+        if (!/^\d+_\d+$|^\d+$/.test(id)) throw Object.assign(new Error('Post is required'), { status: 400 });
+        return graph(id, page.token, { method: 'DELETE' });
+    },
+
+    // ---------- Lead Ads (pages_manage_ads, leads_retrieval) ----------
+    // The Page's instant forms and the people who filled them in, so the business can call or message them quickly.
+    async leadForms(req, res, uid, user) {
+        const page = mustPage(user);
+        const data = await graph(`${page.id}/leadgen_forms`, page.token, { params: { fields: 'id,name,status,leads_count,created_time', limit: 25 } });
+        return (data.data || []).map((f) => ({ id: f.id, name: f.name, status: f.status, count: f.leads_count ?? null, at: f.created_time }));
+    },
+    async leads(req, res, uid, user) {
+        const page = mustPage(user);
+        const form = String(req.query.form || '');
+        if (!/^\d+$/.test(form)) throw Object.assign(new Error('Form is required'), { status: 400 });
+        const data = await graph(`${form}/leads`, page.token, { params: { fields: 'id,created_time,field_data,ad_name,is_organic', limit: 25 } });
+        return (data.data || []).map((l) => ({ id: l.id, at: l.created_time, organic: !!l.is_organic, ad: l.ad_name || null, fields: (l.field_data || []).map((f) => ({ name: f.name, value: (f.values || []).join(', ') })) }));
+    },
+
     // WhatsApp numbers of Aurora's clients (owner only): the last events api/aurora-webhook.js kept for one number.
     async waEvents(req, res, uid) {
         if (!isOwner(uid)) throw Object.assign(new Error('Hanya pemilik.'), { status: 403 });
@@ -412,10 +503,14 @@ async function recentInstagramConversations(page) {
     return found.filter(Boolean);
 }
 
+// New leads (leadgen) need leads_retrieval; without it Meta refuses the field, so subscribe to the rest.
 const subscribePage = (page) => graph(`${page.id}/subscribed_apps`, page.token, {
     method: 'POST',
+    params: { subscribed_fields: 'messages,messaging_postbacks,message_echoes,feed,leadgen' },
+}).catch(() => graph(`${page.id}/subscribed_apps`, page.token, {
+    method: 'POST',
     params: { subscribed_fields: 'messages,messaging_postbacks,message_echoes,feed' },
-});
+}));
 
 async function fetchPages(token) {
     const data = await graph('me/accounts', token, { params: { fields: 'id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}', limit: 50 } });
@@ -450,11 +545,11 @@ export default async function handler(req, res) {
     const action = actions[name];
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
-    const open = name === 'login' || name === 'logout' || name === 'config';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents'];
+    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media';
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
-        if (open) return res.json(await action(req, res));
+        if (open) { const out = await action(req, res); return res.writableEnded ? undefined : res.json(out); }
         const uid = sessionUser(req);
         const user = uid ? await loadUser(uid) : null;
         if (!user) return res.status(401).json({ error: 'Please sign in with Facebook' });

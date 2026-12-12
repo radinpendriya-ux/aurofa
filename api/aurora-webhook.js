@@ -91,6 +91,7 @@ export default async function handler(req, res) {
         }
         for (const change of entry.changes || []) {
             const v = change.value || {};
+            if (change.field === 'leadgen') await remember(pageId, { type: 'lead', platform: 'facebook', from: 'Lead Ads', text: `New lead ${v.leadgen_id || ''} from form ${v.form_id || ''}`.trim() });
             if (change.field === 'feed' && v.item === 'comment' && v.verb === 'add') await remember(pageId, { type: 'comment', platform: 'facebook', from: v.from?.name, text: v.message || '' });
             if (change.field === 'comments') await remember(pageId, { type: 'comment', platform: 'instagram', from: v.from?.username, text: v.text || '' });
         }

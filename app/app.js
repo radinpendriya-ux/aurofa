@@ -49,7 +49,7 @@
 
      function login() {
           $('#login-error').hidden = true;
-          const options = state.config.configId ? { config_id: state.config.configId } : { scope: 'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,pages_read_user_content,pages_manage_engagement,read_insights,instagram_basic,instagram_manage_messages,instagram_manage_comments,instagram_manage_insights,business_management' };
+          const options = state.config.configId ? { config_id: state.config.configId } : { scope: 'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,pages_read_user_content,pages_manage_engagement,read_insights,instagram_basic,instagram_manage_messages,instagram_manage_comments,instagram_manage_insights,business_management,pages_manage_posts,instagram_content_publish,pages_manage_ads,leads_retrieval' };
           FB.login((response) => {
                const token = response.authResponse?.accessToken;
                if (!token) {
@@ -91,7 +91,7 @@
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
           if (!page() && view !== 'settings' && view !== 'business') return;
-          ({ inbox: loadConversations, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
+          ({ inbox: loadConversations, publish: loadPublish, leads: loadForms, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
      }
 
      // ---------- inbox ----------
@@ -165,6 +165,86 @@
           }
      }
 
+
+     // ---------- publish ----------
+     // The chosen photo is resized to a JPEG under ~700 KB in the browser, then kept by Aurora for a day so Meta can fetch it.
+     function toJpeg(file) {
+          return new Promise((resolve, reject) => {
+               const img = new Image();
+               img.onload = () => {
+                    let size = 1440;
+                    for (let q = 0.86; ; q -= 0.08) {
+                         const scale = Math.min(1, size / Math.max(img.width, img.height));
+                         const c = document.createElement('canvas');
+                         c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+                         c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                         const data = c.toDataURL('image/jpeg', q).split(',')[1];
+                         if (data.length < 950000 || q < 0.5) return resolve(data);
+                         if (q < 0.62) size = 1080;
+                    }
+               };
+               img.onerror = () => reject(new Error('This file is not an image.'));
+               img.src = URL.createObjectURL(file);
+          });
+     }
+
+     async function loadPublish() {
+          $('#pub-ig').disabled = !page()?.ig;
+          if (!page()?.ig) { $('#pub-ig').checked = false; $('#pub-quota').textContent = 'No Instagram account linked to this Page.'; return; }
+          try {
+               const q = await api('publishLimit');
+               $('#pub-quota').textContent = q && q.total ? `Instagram: ${q.used} of ${q.total} posts used in the last 24 hours` : '';
+          } catch (e) { $('#pub-quota').textContent = ''; }
+     }
+
+     async function publish(event) {
+          event.preventDefault();
+          const targets = [$('#pub-fb').checked && 'facebook', $('#pub-ig').checked && 'instagram'].filter(Boolean);
+          const btn = $('#pub-go');
+          btn.disabled = true; btn.textContent = 'Publishing…';
+          try {
+               let image = $('#pub-url').value.trim();
+               const file = $('#pub-file').files[0];
+               if (file) image = (await api('upload', { method: 'POST', body: { data: await toJpeg(file) } })).url;
+               const out = await api('publish', { method: 'POST', body: { text: $('#pub-text').value, image, targets } });
+               $('#pub-result').innerHTML = `<p class="notice">Published. ${out.facebook ? `<a href="${esc(out.facebook.link || '#')}" target="_blank" rel="noopener">See it on Facebook</a> ` : ''}${out.instagram ? `<a href="${esc(out.instagram.link || '#')}" target="_blank" rel="noopener">See it on Instagram</a>` : ''}</p>`;
+               toast('Post published');
+               $('#publish-form').reset(); $('#pub-preview').hidden = true;
+               loadPublish();
+          } catch (e) {
+               toast(e.message, true);
+          } finally {
+               btn.disabled = false; btn.textContent = 'Publish now';
+          }
+     }
+
+     // ---------- leads ----------
+     async function loadForms() {
+          const box = $('#forms');
+          box.innerHTML = '<p class="muted" style="padding:16px">Loading…</p>';
+          try {
+               const forms = await api('leadForms');
+               box.innerHTML = forms.length
+                    ? forms.map((f) => `<button class="btn ghost" style="display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:12px 16px" data-form="${esc(f.id)}"><b>${esc(f.name)}</b><br><span class="muted" style="font-size:13px">${esc(f.status)}${f.count !== null ? ` · ${f.count} leads` : ''}</span></button>`).join('')
+                    : '<p class="muted" style="padding:16px">This Page has no Lead Ads forms yet. Create one in Meta Business Suite › Instant forms.</p>';
+          } catch (e) {
+               box.innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`;
+          }
+     }
+
+     async function loadLeads(form) {
+          const box = $('#leads');
+          box.innerHTML = '<p class="muted" style="padding:16px">Loading…</p>';
+          try {
+               const leads = await api('leads', { params: { form } });
+               box.innerHTML = leads.length
+                    ? leads.map((l) => `<div style="padding:12px 16px;border-bottom:1px solid var(--line)"><div class="row" style="justify-content:space-between"><b>${esc(l.fields.find((f) => /name/i.test(f.name))?.value || 'Lead')}</b><span class="muted" style="font-size:12px">${when(l.at)}${l.organic ? ' · organic' : l.ad ? ' · ' + esc(l.ad) : ''}</span></div>${l.fields.map((f) => `<div style="font-size:14px"><span class="muted">${esc(f.name)}:</span> ${esc(f.value)}</div>`).join('')}</div>`).join('')
+                    : '<p class="muted" style="padding:16px">No leads in this form yet.</p>';
+          } catch (e) {
+               box.innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`;
+          }
+     }
+
      // ---------- comments ----------
      async function loadPosts() {
           const box = $('#posts');
@@ -188,7 +268,7 @@
                </div>`).join('');
           return `<article class="post">
                ${p.image ? `<img src="${esc(p.image)}" alt="">` : '<div style="width:120px;height:120px;border-radius:10px;background:#e2e8f0"></div>'}
-               <div><div class="row" style="justify-content:space-between"><span class="muted" style="font-size:13px">${when(p.at)}</span>${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-size:13px">Open post</a>` : ''}</div>
+               <div><div class="row" style="justify-content:space-between"><span class="muted" style="font-size:13px">${when(p.at)}</span><span class="row">${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-size:13px">Open post</a>` : ''}${state.network === 'facebook' ? `<button class="btn ghost small" data-delpost="${esc(p.id)}">Delete post</button>` : ''}</span></div>
                <p style="margin:4px 0 8px">${esc(p.text) || '<span class="muted">(no caption)</span>'}</p>
                ${comments || '<p class="muted" style="font-size:14px">No comments yet.</p>'}</div></article>`;
      }
@@ -293,6 +373,11 @@
                return loadPosts();
           }
           if (t.closest('#convs')) return openConversation(t);
+          if (t.dataset.form) { $$('[data-form]').forEach((b) => (b.style.background = b === t ? 'var(--line)' : '')); return loadLeads(t.dataset.form); }
+          if (t.dataset.delpost) {
+               if (!confirm('Delete this post from your Facebook Page? This cannot be undone.')) return;
+               try { await api('deletePost', { method: 'POST', body: { id: t.dataset.delpost } }); toast('Post deleted'); return loadPosts(); } catch (e) { return toast(e.message, true); }
+          }
           if (t.dataset.hide) {
                try {
                     await api('hide', { method: 'POST', body: { id: t.dataset.hide, hidden: t.dataset.hidden === '1', platform: state.network } });
@@ -326,6 +411,7 @@
      document.addEventListener('submit', async (event) => {
           const form = event.target;
           if (form.id === 'composer') return sendReply(event);
+          if (form.id === 'publish-form') return publish(event);
           if (form.dataset.reply) {
                event.preventDefault();
                const input = $('input', form);
@@ -336,6 +422,11 @@
                     loadPosts();
                } catch (e) { toast(e.message, true); }
           }
+     });
+
+     document.addEventListener('change', (event) => {
+          if (event.target.id === 'pub-file' && event.target.files[0]) { $('#pub-url').value = ''; $('#pub-preview').src = URL.createObjectURL(event.target.files[0]); $('#pub-preview').hidden = false; }
+          if (event.target.id === 'pub-url' && event.target.value) { $('#pub-file').value = ''; $('#pub-preview').src = event.target.value; $('#pub-preview').hidden = false; }
      });
 
      // New messages appear without reloading: the open thread and list refresh every 15 seconds.
