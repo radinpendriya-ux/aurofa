@@ -59,7 +59,7 @@ export default async function handler(req, res) {
     if (body.object === 'whatsapp_business_account') {
         // Asista (asista.id, Aurora's other product) received these before aurofa.com took the app's callback: it still
         // gets every WhatsApp event, byte for byte with Meta's own signature, so its clients keep working.
-        const relay = fetch('https://asista.id/api/webhooks/whatsapp', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': req.headers['x-hub-signature-256'] }, body: raw, signal: AbortSignal.timeout(8000) })
+        const relay = fetch('https://asista.id/api/webhooks/whatsapp', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': req.headers['x-hub-signature-256'] }, body: raw, signal: AbortSignal.timeout(3000) })
             .then((r) => { if (!r.ok) console.error('asista relay', r.status); })
             .catch((error) => console.error('asista relay failed', error.message));
         for (const entry of body.entry || []) {
