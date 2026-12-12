@@ -95,18 +95,35 @@
      }
 
      // ---------- inbox ----------
+     const convRow = (c) => `<button data-id="${esc(c.id)}" data-to="${esc(c.contact.id)}" data-name="${esc(c.contact.name)}" aria-selected="${state.conv?.id === c.id}">
+                         <div class="row" style="justify-content:space-between"><b>${esc(c.contact.name)}</b><span class="muted" style="font-size:12px">${when(c.updated)}</span></div>
+                         <div class="muted" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.last)}</div></button>`;
+
      async function loadConversations() {
           const list = $('#convs');
-          list.innerHTML = '<p class="muted" style="padding:14px">Loading…</p>';
+          const platform = state.platform;
+          const current = () => state.platform === platform && state.view === 'inbox';
+          list.innerHTML = '<p class="muted" style="padding:14px">Loading conversations…</p>';
+          let recent = [];
+          // Instagram's full list is slow on Meta's side: the latest threads come first, older ones follow.
+          if (platform === 'instagram') {
+               recent = await api('conversations', { params: { platform, recent: 1 } }).catch(() => []);
+               if (!current()) return;
+               if (recent.length) list.innerHTML = recent.map(convRow).join('') + '<p class="muted" style="padding:14px;font-size:14px">Loading older conversations…</p>';
+          }
           try {
-               const convs = await api('conversations', { params: { platform: state.platform } });
+               const all = await api('conversations', { params: { platform } });
+               if (!current()) return;
+               const seen = new Set(recent.map((c) => c.id));
+               const convs = [...recent, ...all.filter((c) => !seen.has(c.id))];
                list.innerHTML = convs.length
-                    ? convs.map((c) => `<button data-id="${esc(c.id)}" data-to="${esc(c.contact.id)}" data-name="${esc(c.contact.name)}" aria-selected="${state.conv?.id === c.id}">
-                         <div class="row" style="justify-content:space-between"><b>${esc(c.contact.name)}</b><span class="muted" style="font-size:12px">${when(c.updated)}</span></div>
-                         <div class="muted" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.last)}</div></button>`).join('')
-                    : `<p class="muted" style="padding:14px">No ${state.platform === 'instagram' ? 'Instagram Direct' : 'Messenger'} conversations yet. Send a message to your ${state.platform === 'instagram' ? 'Instagram account' : 'Page'} to see it here.</p>`;
+                    ? convs.map(convRow).join('')
+                    : `<p class="muted" style="padding:14px">No ${platform === 'instagram' ? 'Instagram Direct' : 'Messenger'} conversations yet. Send a message to your ${platform === 'instagram' ? 'Instagram account' : 'Page'} to see it here.</p>`;
           } catch (e) {
-               list.innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`;
+               if (!current()) return;
+               list.innerHTML = recent.length
+                    ? recent.map(convRow).join('') + '<p class="muted" style="padding:14px;font-size:14px">Older conversations are not available right now.</p>'
+                    : `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`;
           }
      }
 
@@ -164,9 +181,9 @@
           const comments = p.comments.map((c) => `
                <div class="comment ${c.hidden ? 'hidden' : ''}">
                     <div class="row" style="justify-content:space-between"><span><b>${esc(c.from)}</b> <span class="muted" style="font-size:12px">${when(c.at)}</span>${c.hidden ? ' <span class="badge warn">Hidden</span>' : ''}</span>
-                    <button class="btn ghost small" data-hide="${esc(c.id)}" data-hidden="${c.hidden ? 0 : 1}">${c.hidden ? 'Show' : 'Hide'}</button></div>
+                    <button class="btn ghost small" data-hide="${esc(c.id)}" data-hidden="${c.hidden ? 0 : 1}">${c.hidden ? 'Show' : 'Hide'}</button><button class="btn ghost small" data-remove="${esc(c.id)}">Delete</button></div>
                     <div>${esc(c.text)}</div>
-                    ${c.replies.map((r) => `<div class="muted" style="font-size:14px;margin-left:12px">↳ <b>${esc(r.from)}</b> ${esc(r.text)}</div>`).join('')}
+                    ${c.replies.map((r) => `<div class="muted" style="font-size:14px;margin-left:12px">↳ <b>${esc(r.from)}</b> ${esc(r.text)} <button class="btn ghost small" style="padding:2px 8px;font-size:12px" data-remove="${esc(r.id)}">Delete</button></div>`).join('')}
                     <form class="row" data-reply="${esc(c.id)}" style="margin-top:6px"><input type="text" placeholder="Reply publicly…" maxlength="2000" style="flex:1"><button class="btn small">Reply</button></form>
                </div>`).join('');
           return `<article class="post">
@@ -245,6 +262,10 @@
                     toast(t.dataset.hidden === '1' ? 'Comment hidden' : 'Comment shown again');
                     return loadPosts();
                } catch (e) { return toast(e.message, true); }
+          }
+          if (t.dataset.remove) {
+               if (!confirm('Delete this comment? This cannot be undone.')) return;
+               try { await api('remove', { method: 'POST', body: { id: t.dataset.remove } }); toast('Comment deleted'); return loadPosts(); } catch (e) { return toast(e.message, true); }
           }
           if (t.dataset.use) {
                try { setUser(await api('select', { method: 'POST', body: { pageId: t.dataset.use } })); toast('Page selected'); } catch (e) { toast(e.message, true); }

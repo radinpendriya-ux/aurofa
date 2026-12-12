@@ -50,12 +50,7 @@ function setSession(res, uid) {
 }
 
 // ---------- Graph API ----------
-const timings = [];
-async function graph(path, token, options = {}) {
-    const started = Date.now();
-    try { return await graphCall(path, token, options); } finally { timings.push(`${String(path).slice(0, 24)} ${options.params?.limit || ''} ${Date.now() - started}ms`); }
-}
-async function graphCall(path, token, { method = 'GET', params = {}, body } = {}) {
+async function graph(path, token, { method = 'GET', params = {}, body } = {}) {
     const url = new URL(`${GRAPH}/${path.replace(/^\//, '')}`);
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     if (token) url.searchParams.set('access_token', token);
@@ -144,7 +139,7 @@ const actions = {
         const page = mustPage(user);
         const platform = req.query.platform === 'instagram' ? 'instagram' : 'messenger';
         const list = platform === 'instagram'
-            ? await instagramConversations(page)
+            ? await (req.query.recent ? recentInstagramConversations(page) : instagramConversations(page))
             : (await graph(`${page.id}/conversations`, page.token, {
                 params: { platform, fields: 'id,updated_time,unread_count,participants,messages.limit(1){message,created_time,from}', limit: 25 },
             })).data || [];
@@ -153,17 +148,6 @@ const actions = {
             const last = c.messages?.data?.[0] || {};
             return { id: c.id, updated: c.updated_time, unread: c.unread_count || 0, contact: { id: other.id, name: other.name || other.username || 'Customer' }, last: last.message || '' };
         });
-    },
-
-    async igprobe(req, res, uid, user) {
-        const page = mustPage(user);
-        const ev = ((await kv.lrange(`aurora:events:${page.id}`, 0, 49)) || []).find((e) => e.type === 'message' && e.platform === 'instagram');
-        const out = [];
-        const tries = { l1: { fields: 'id,updated_time', limit: 1 }, l2: { fields: 'id,updated_time', limit: 2 }, l5: { fields: 'id', limit: 5 }, l25: { fields: 'id', limit: 25 }, user: { fields: 'id,updated_time,participants,messages.limit(1){message}', user_id: ev?.from } };
-        const name = String(req.query.t);
-        const t = Date.now();
-        try { const d = await graph(`${page.id}/conversations`, page.token, { params: { platform: 'instagram', ...tries[name] } }); out.push(name, d.data?.length, Date.now() - t); } catch (e) { out.push(name, e.message, Date.now() - t); }
-        return out;
     },
 
     async messages(req, res, uid, user) {
@@ -226,6 +210,14 @@ const actions = {
         return platform === 'instagram'
             ? graph(String(id), page.token, { method: 'POST', params: { hide: hidden ? 'true' : 'false' } })
             : graph(String(id), page.token, { method: 'POST', params: { is_hidden: hidden ? 'true' : 'false' } });
+    },
+
+    // Delete a comment or a reply (spam, or the business's own reply written by mistake).
+    async remove(req, res, uid, user) {
+        const page = mustPage(user);
+        const { id } = req.body || {};
+        if (!id) throw Object.assign(new Error('Comment is required'), { status: 400 });
+        return graph(String(id), page.token, { method: 'DELETE' });
     },
 
     async insights(req, res, uid, user) {
@@ -291,6 +283,17 @@ async function instagramConversations(page) {
     }));
 }
 
+// The full Instagram list takes Meta 15 seconds or more; asking for one person's thread takes 2 or 3. So the people who
+// wrote lately (known from the webhook) are shown first, and the app loads the full list after that.
+async function recentInstagramConversations(page) {
+    const events = (await kv.lrange(`aurora:events:${page.id}`, 0, 49)) || [];
+    const senders = [...new Set(events.filter((e) => e.type === 'message' && e.platform === 'instagram' && e.from).map((e) => e.from))].slice(0, 8);
+    const found = await Promise.all(senders.map((id) => graph(`${page.id}/conversations`, page.token, {
+        params: { platform: 'instagram', user_id: id, fields: 'id,updated_time,participants,messages.limit(1){message}' },
+    }).then((r) => r.data?.[0]).catch(() => null)));
+    return found.filter(Boolean);
+}
+
 async function fetchPages(token) {
     const data = await graph('me/accounts', token, { params: { fields: 'id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}', limit: 50 } });
     return (data.data || []).map((p) => ({
@@ -323,17 +326,14 @@ export default async function handler(req, res) {
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config';
-    const reads = ['igprobe', 'config', 'me', 'conversations', 'messages', 'posts', 'insights', 'events'];
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'events'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) return res.json(await action(req, res));
         const uid = sessionUser(req);
         const user = uid ? await loadUser(uid) : null;
         if (!user) return res.status(401).json({ error: 'Please sign in with Facebook' });
-        timings.length = 0;
-        const result = await action(req, res, uid, user);
-        if (req.query.timing) res.setHeader('X-Aurora-Timing', timings.join(' | ').replace(/[^\x20-\x7e]/g, ''));
-        return res.json(result);
+        return res.json(await action(req, res, uid, user));
     } catch (error) {
         return res.status(error.status || 500).json({ error: error.message || 'Something went wrong' });
     }
