@@ -1,12 +1,80 @@
 {
   "cleanUrls": true,
   "redirects": [
-    { "source": "/produk", "destination": "/syafaa/produk", "permanent": true },
-    { "source": "/gallery", "destination": "/syafaa/gallery", "permanent": true },
-    { "source": "/faq", "destination": "/syafaa/faq", "permanent": true },
-    { "source": "/pengaturan", "destination": "/syafaa/pengaturan", "permanent": true },
-    { "source": "/kontak", "destination": "/syafaa", "permanent": true },
-    { "source": "/testimoni", "destination": "/syafaa", "permanent": true },
-    { "source": "/privacy-policy", "destination": "/privacy", "permanent": true }
+    {
+      "source": "/syafaa",
+      "destination": "https://syafaa.com/",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/produk",
+      "destination": "https://syafaa.com/produk",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/about",
+      "destination": "https://syafaa.com/tentang",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/gallery",
+      "destination": "https://syafaa.com/produk",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/faq",
+      "destination": "https://syafaa.com/faq",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/privacy-policy",
+      "destination": "https://syafaa.com/privasi",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/pengaturan",
+      "destination": "https://syafaa.com/",
+      "permanent": true
+    },
+    {
+      "source": "/produk",
+      "destination": "https://syafaa.com/produk",
+      "permanent": true
+    },
+    {
+      "source": "/gallery",
+      "destination": "https://syafaa.com/produk",
+      "permanent": true
+    },
+    {
+      "source": "/faq",
+      "destination": "https://syafaa.com/faq",
+      "permanent": true
+    },
+    {
+      "source": "/pengaturan",
+      "destination": "https://syafaa.com/",
+      "permanent": true
+    },
+    {
+      "source": "/kontak",
+      "destination": "https://syafaa.com/",
+      "permanent": true
+    },
+    {
+      "source": "/testimoni",
+      "destination": "https://syafaa.com/",
+      "permanent": true
+    },
+    {
+      "source": "/syafaa/:path*",
+      "destination": "https://syafaa.com/",
+      "permanent": true
+    },
+    {
+      "source": "/privacy-policy",
+      "destination": "/privacy",
+      "permanent": true
+    }
   ]
 }

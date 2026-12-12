@@ -33,7 +33,7 @@ export default async function handler(req, res) {
     if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = null; } }
     if (!data || typeof data !== 'object') return res.status(204).end();
     const raw = String(data.path || '/').replace(/\/+$/, '') || '/';
-    const path = PAGES.has(raw) ? raw : raw.startsWith('/syafaa') ? '/syafaa' : 'other';
+    const path = PAGES.has(raw) ? raw : 'other';
     const day = today();
     const key = `visit:${day}`;
 
