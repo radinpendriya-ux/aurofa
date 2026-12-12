@@ -412,6 +412,10 @@
           const form = event.target;
           if (form.id === 'composer') return sendReply(event);
           if (form.id === 'publish-form') return publish(event);
+          if (form.id === 'form-new') {
+               event.preventDefault();
+               try { await api('createLeadForm', { method: 'POST', body: { name: $('#form-name').value, privacy: $('#form-privacy').value } }); toast('Form created'); form.reset(); return loadForms(); } catch (e) { return toast(e.message, true); }
+          }
           if (form.dataset.reply) {
                event.preventDefault();
                const input = $('input', form);

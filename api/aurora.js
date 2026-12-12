@@ -404,6 +404,24 @@ const actions = {
         const data = await graph(`${page.id}/leadgen_forms`, page.token, { params: { fields: 'id,name,status,leads_count,created_time', limit: 25 } });
         return (data.data || []).map((f) => ({ id: f.id, name: f.name, status: f.status, count: f.leads_count ?? null, at: f.created_time }));
     },
+    // A simple instant form (name, phone, email) the business can use in a Lead Ad; its privacy link is the business's own.
+    async createLeadForm(req, res, uid, user) {
+        const page = mustPage(user);
+        const name = String(req.body?.name || '').trim().slice(0, 100);
+        const privacy = String(req.body?.privacy || '').trim();
+        if (!name || !/^https:\/\//.test(privacy)) throw Object.assign(new Error('Form name and an https:// privacy policy link are required.'), { status: 400 });
+        const form = await graph(`${page.id}/leadgen_forms`, page.token, {
+            method: 'POST',
+            params: {
+                name,
+                locale: 'id_ID',
+                questions: JSON.stringify([{ type: 'FULL_NAME' }, { type: 'PHONE' }, { type: 'EMAIL' }]),
+                privacy_policy: JSON.stringify({ url: privacy, link_text: 'Kebijakan Privasi' }),
+                follow_up_action_url: privacy.replace(/\/[^/]*$/, '/'),
+            },
+        });
+        return { id: form.id };
+    },
     async leads(req, res, uid, user) {
         const page = mustPage(user);
         const form = String(req.query.form || '');
