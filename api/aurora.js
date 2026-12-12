@@ -323,6 +323,14 @@ const actions = {
         };
     },
 
+    // WhatsApp numbers of Aurora's clients (owner only): the last events api/aurora-webhook.js kept for one number.
+    async waEvents(req, res, uid) {
+        if (!isOwner(uid)) throw Object.assign(new Error('Hanya pemilik.'), { status: 403 });
+        const number = String(req.query.number || '').replace(/\D/g, '');
+        if (!number) throw Object.assign(new Error('number wajib'), { status: 400 });
+        return (await kv.lrange(`aurora:wa:${number}`, 0, 49)) || [];
+    },
+
     async logout(req, res) {
         setSession(res, null);
         return { ok: true };
