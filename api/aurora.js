@@ -139,7 +139,10 @@ const actions = {
         const page = mustPage(user);
         const platform = req.query.platform === 'instagram' ? 'instagram' : 'messenger';
         const data = await graph(`${page.id}/conversations`, page.token, {
-            params: { platform, fields: 'id,updated_time,unread_count,participants,messages.limit(1){message,created_time,from}', limit: 25 },
+            // Instagram answers "reduce the amount of data" for bigger asks: fewer threads, last message text only.
+            params: platform === 'instagram'
+                ? { platform, fields: 'id,updated_time,participants,messages.limit(1){message}', limit: 10 }
+                : { platform, fields: 'id,updated_time,unread_count,participants,messages.limit(1){message,created_time,from}', limit: 25 },
         });
         return (data.data || []).map((c) => {
             const other = (c.participants?.data || []).find((p) => p.id !== page.id && p.id !== page.ig?.id) || {};
@@ -150,7 +153,7 @@ const actions = {
 
     async messages(req, res, uid, user) {
         const page = mustPage(user);
-        const data = await graph(String(req.query.id), page.token, { params: { fields: 'messages.limit(30){id,message,created_time,from,to,attachments}' } });
+        const data = await graph(String(req.query.id), page.token, { params: { fields: 'messages.limit(20){id,message,created_time,from,attachments}' } });
         const own = new Set([page.id, page.ig?.id].filter(Boolean));
         return (data.messages?.data || []).reverse().map((m) => ({
             id: m.id, text: m.message || (m.attachments ? '[attachment]' : ''), at: m.created_time, mine: own.has(m.from?.id), from: m.from?.name || m.from?.username || '',
