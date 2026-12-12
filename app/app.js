@@ -184,11 +184,11 @@
                const data = await api('insights');
                const card = (title, value, note) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value ?? '–'}</div><p>${note || ''}</p></div>`;
                const sum = (metrics, name) => metrics.find((m) => m.name === name)?.values.reduce((a, v) => a + (Number(v.value) || 0), 0);
-               let html = card('Facebook followers', data.page?.followers?.toLocaleString(), esc(data.page?.name))
-                    + card('Post engagements (last days)', sum(data.page?.metrics || [], 'page_post_engagements')?.toLocaleString(), 'Reactions, comments, shares and clicks on Page posts');
+               let html = card('Facebook followers', data.page?.followers?.toLocaleString('en-US'), esc(data.page?.name))
+                    + card('Post engagements (28 days)', sum(data.page?.metrics || [], 'page_post_engagements')?.toLocaleString('en-US'), 'Reactions, comments, shares and clicks on Page posts');
                if (data.instagram) {
-                    html += card('Instagram followers', data.instagram.followers?.toLocaleString(), '@' + esc(data.instagram.username))
-                         + card('Instagram reach (last days)', sum(data.instagram.metrics || [], 'reach')?.toLocaleString(), `${data.instagram.media} posts`);
+                    html += card('Instagram followers', data.instagram.followers?.toLocaleString('en-US'), '@' + esc(data.instagram.username))
+                         + card('Instagram reach (28 days, daily total)', sum(data.instagram.metrics || [], 'reach')?.toLocaleString('en-US'), `${data.instagram.media} posts`);
                }
                box.innerHTML = html;
           } catch (e) {

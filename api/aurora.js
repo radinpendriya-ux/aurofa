@@ -216,12 +216,15 @@ const actions = {
     async insights(req, res, uid, user) {
         const page = mustPage(user);
         const out = { page: null, instagram: null };
+        // The last 28 days: Meta's default of one or two days says little about a small Page.
+        const now = Math.floor(Date.now() / 1000);
+        const range = { since: now - 28 * 86400, until: now };
         const info = await graph(page.id, page.token, { params: { fields: 'name,fan_count,followers_count' } });
-        const metrics = await graph(`${page.id}/insights`, page.token, { params: { metric: 'page_post_engagements,page_follows', period: 'day' } }).catch(() => ({ data: [] }));
+        const metrics = await graph(`${page.id}/insights`, page.token, { params: { metric: 'page_post_engagements,page_follows', period: 'day', ...range } }).catch(() => ({ data: [] }));
         out.page = { name: info.name, fans: info.fan_count, followers: info.followers_count, metrics: series(metrics) };
         if (page.ig) {
             const ig = await graph(page.ig.id, page.token, { params: { fields: 'username,followers_count,media_count' } });
-            const igm = await graph(`${page.ig.id}/insights`, page.token, { params: { metric: 'reach', period: 'day' } }).catch(() => ({ data: [] }));
+            const igm = await graph(`${page.ig.id}/insights`, page.token, { params: { metric: 'reach', period: 'day', ...range } }).catch(() => ({ data: [] }));
             out.instagram = { username: ig.username, followers: ig.followers_count, media: ig.media_count, metrics: series(igm) };
         }
         return out;
