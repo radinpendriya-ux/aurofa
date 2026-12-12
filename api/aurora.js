@@ -329,6 +329,27 @@ const actions = {
         return (await kv.lrange(`aurora:wa:${number}`, 0, 49)) || [];
     },
 
+    // Reply from a client's WhatsApp number (owner only), with the "Aurora - Klien" system user token. Only numbers whose
+    // events Aurora keeps (clients connected through Coexistence), plain text, inside the customer's 24-hour window.
+    async waSend(req, res, uid) {
+        if (!isOwner(uid)) throw Object.assign(new Error('Hanya pemilik.'), { status: 403 });
+        const number = String(req.body?.number || '').replace(/\D/g, '');
+        const to = String(req.body?.to || '').replace(/\D/g, '');
+        const text = String(req.body?.text || '').trim();
+        if (!number || !to || !text || text.length > 4096) throw Object.assign(new Error('number, to dan text wajib (teks maks. 4096).'), { status: 400 });
+        if (!(await kv.exists(`aurora:wa:${number}`))) throw Object.assign(new Error('Nomor ini bukan nomor klien Aurora.'), { status: 400 });
+        const token = process.env.AURORA_CLIENT_WA_TOKEN;
+        if (!token) throw Object.assign(new Error('AURORA_CLIENT_WA_TOKEN belum diisi.'), { status: 500 });
+        const response = await fetch(`${GRAPH}/${number}/messages`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } }),
+        });
+        const json = await response.json();
+        if (!response.ok) throw Object.assign(new Error(json.error?.message || `WhatsApp ${response.status}`), { status: 502 });
+        return { id: json.messages?.[0]?.id || null };
+    },
+
     async logout(req, res) {
         setSession(res, null);
         return { ok: true };
