@@ -311,7 +311,9 @@ const actions = {
             }
             return out;
         };
-        const [search, searchBefore] = await Promise.all([searchReport(today(days + 1), today(2)), searchReport(today(days * 2 + 1), today(days + 2))]);
+        // Vercel signs who this deployment is; Google trusts that instead of a key.
+        const identity = req.headers['x-vercel-oidc-token'];
+        const [search, searchBefore] = await Promise.all([searchReport(today(days + 1), today(2), identity), searchReport(today(days * 2 + 1), today(days + 2), identity)]);
         return {
             days, from: dates[days], to: dates.at(-1), now: sum(daily.slice(days)), before: sum(daily.slice(0, days)),
             daily: daily.slice(days).map((d) => ({ date: d.date, views: Number(d.counts.views || 0), visitors: d.visitors })),

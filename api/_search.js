@@ -1,29 +1,52 @@
-// Google Search Console of aurofa.com (impressions = awareness, clicks, position, search words), read with a service
-// account that is a restricted user of the property. Same idea as Core's SearchConsoleInsights for yaij.id. Google
-// finishes a day 2 to 3 days late. GSC_SERVICE_ACCOUNT holds the key (JSON); without it the dashboard says so.
+// Google Search Console of aurofa.com (impressions = awareness, clicks, position, search words), read as a service
+// account that is a restricted user of the property, without any key (the organisation forbids keys). Same idea as Core's SearchConsoleInsights for yaij.id. Google
+// finishes a day 2 to 3 days late. Until GSC_CONNECTED is set the dashboard says it is not connected.
 import { kv } from '@vercel/kv';
-import crypto from 'node:crypto';
 
 const SITE = 'sc-domain:aurofa.com';
 
-async function accessToken(account) {
-    const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
-    const now = Math.floor(Date.now() / 1000);
-    const body = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iss: account.client_email, scope: 'https://www.googleapis.com/auth/webmasters.readonly', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 })}`;
-    const assertion = `${body}.${crypto.createSign('RSA-SHA256').update(body).sign(account.private_key, 'base64url')}`;
-    const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) });
+// Google account this project may act as, and where Google checks Vercel's identity token (Workload Identity Federation).
+// None of these is a secret: only a token Vercel signs for this project's production deployment is accepted.
+const GOOGLE = {
+    audience: '//iam.googleapis.com/projects/517534749321/locations/global/workloadIdentityPools/vercel/providers/vercel',
+    account: 'aurofa-traffic@project-29b0f967-746e-477c-bd3.iam.gserviceaccount.com',
+};
+
+async function post(url, body, token) {
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(body),
+    });
     const json = await response.json();
-    if (!json.access_token) throw new Error(json.error_description || 'Google menolak kunci service account');
-    return json.access_token;
+    if (!response.ok) throw new Error(json.error_description || json.error?.message || `Google ${response.status}`);
+    return json;
 }
 
-export async function searchReport(from, to) {
-    if (!process.env.GSC_SERVICE_ACCOUNT) return { connected: false };
+// Vercel's identity token → Google's short-lived token → the service account's token (read-only, 1 hour). No key exists.
+async function accessToken(identity) {
+    const federated = await post('https://sts.googleapis.com/v1/token', {
+        grantType: 'urn:ietf:params:oauth:grant-type:token-exchange',
+        audience: GOOGLE.audience,
+        scope: 'https://www.googleapis.com/auth/cloud-platform',
+        requestedTokenType: 'urn:ietf:params:oauth:token-type:access_token',
+        subjectTokenType: 'urn:ietf:params:oauth:token-type:jwt',
+        subjectToken: identity,
+    });
+    const account = await post(`https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${GOOGLE.account}:generateAccessToken`, {
+        scope: ['https://www.googleapis.com/auth/webmasters.readonly'],
+    }, federated.access_token);
+    return account.accessToken;
+}
+
+export async function searchReport(from, to, identity) {
+    // GSC_CONNECTED is set once Google trusts this project and the account can read the property.
+    if (!process.env.GSC_CONNECTED || !identity) return { connected: false };
     const cacheKey = `search:${from}:${to}`;
     const cached = await kv.get(cacheKey);
     if (cached) return cached;
     try {
-        const token = await accessToken(JSON.parse(process.env.GSC_SERVICE_ACCOUNT));
+        const token = await accessToken(identity);
         const query = async (dimensions, rowLimit) => {
             const response = await fetch(`https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(SITE)}/searchAnalytics/query`, {
                 method: 'POST',
