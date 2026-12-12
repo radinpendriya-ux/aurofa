@@ -155,6 +155,17 @@ const actions = {
         });
     },
 
+    async igprobe(req, res, uid, user) {
+        const page = mustPage(user);
+        const ev = ((await kv.lrange(`aurora:events:${page.id}`, 0, 49)) || []).find((e) => e.type === 'message' && e.platform === 'instagram');
+        const out = [];
+        const tries = { l1: { fields: 'id,updated_time', limit: 1 }, l2: { fields: 'id,updated_time', limit: 2 }, l5: { fields: 'id', limit: 5 }, l25: { fields: 'id', limit: 25 }, user: { fields: 'id,updated_time,participants,messages.limit(1){message}', user_id: ev?.from } };
+        const name = String(req.query.t);
+        const t = Date.now();
+        try { const d = await graph(`${page.id}/conversations`, page.token, { params: { platform: 'instagram', ...tries[name] } }); out.push(name, d.data?.length, Date.now() - t); } catch (e) { out.push(name, e.message, Date.now() - t); }
+        return out;
+    },
+
     async messages(req, res, uid, user) {
         const page = mustPage(user);
         const data = await graph(String(req.query.id), page.token, { params: { fields: 'messages.limit(20){id,message,created_time,from,attachments}' } });
@@ -312,7 +323,7 @@ export default async function handler(req, res) {
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'events'];
+    const reads = ['igprobe', 'config', 'me', 'conversations', 'messages', 'posts', 'insights', 'events'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) return res.json(await action(req, res));
