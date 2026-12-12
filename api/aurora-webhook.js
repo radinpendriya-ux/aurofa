@@ -54,6 +54,27 @@ export default async function handler(req, res) {
 
     if (!validSignature(raw, req.headers['x-hub-signature-256'])) return res.status(403).json({ error: 'Invalid signature' });
     const body = JSON.parse(raw.toString('utf8') || '{}');
+    // WhatsApp numbers of Aurora's clients (the app's default callback). YAIJ's own numbers never come here: each of
+    // their accounts is subscribed with its own callback to core.yaij.id. Kept per number, last 200 events, 30 days.
+    if (body.object === 'whatsapp_business_account') {
+        for (const entry of body.entry || []) {
+            for (const change of entry.changes || []) {
+                const v = change.value || {};
+                const number = v.metadata?.phone_number_id || `waba:${entry.id}`;
+                const items = [
+                    ...(v.messages || []).map((m) => ({ type: 'message', from: m.from, kind: m.type, text: m.text?.body || m.button?.text || m.interactive?.button_reply?.title || `[${m.type}]`, ad: m.referral?.source_id || null })),
+                    ...(v.message_echoes || []).map((m) => ({ type: 'echo', to: m.to, kind: m.type, text: m.text?.body || `[${m.type}]` })),
+                    ...(v.statuses || []).map((st) => ({ type: 'status', to: st.recipient_id, status: st.status, error: st.errors?.[0]?.code || null })),
+                ];
+                if (!items.length && !['history', 'smb_app_state_sync'].includes(change.field)) items.push({ type: change.field, event: v.event || null });
+                const key = `aurora:wa:${number}`;
+                for (const item of items) await kv.lpush(key, { ...item, waba: entry.id, at: new Date().toISOString() });
+                if (items.length) { await kv.ltrim(key, 0, 199); await kv.expire(key, 30 * 86400); }
+            }
+        }
+        return res.status(200).json({ ok: true });
+    }
+
     for (const entry of body.entry || []) {
         // Instagram events carry the Instagram account id; the inbox files them under its Page.
         const pageId = body.object === 'instagram' ? await kv.get(`aurora:ig:${entry.id}`) : entry.id;
