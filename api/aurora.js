@@ -180,10 +180,15 @@ const actions = {
             const data = await graph(`${page.ig.id}/media`, page.token, {
                 params: { fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count,comments.limit(10){id,text,username,timestamp,hidden,replies{id,text,username}}', limit: 10 },
             });
-            return (data.data || []).map((m) => ({
-                id: m.id, text: m.caption || '', image: m.thumbnail_url || m.media_url, link: m.permalink, at: m.timestamp, likes: m.like_count, commentsCount: m.comments_count,
-                comments: (m.comments?.data || []).map((c) => ({ id: c.id, text: c.text, from: c.username, at: c.timestamp, hidden: !!c.hidden, replies: (c.replies?.data || []).map((r) => ({ id: r.id, text: r.text, from: r.username })) })),
-            }));
+            const hidden = await hiddenInstagramComments(page);
+            return (data.data || []).map((m) => {
+                const shown = m.comments?.data || [];
+                const missing = hidden.filter((c) => c.media?.id === m.id && !shown.some((x) => x.id === c.id));
+                return {
+                    id: m.id, text: m.caption || '', image: m.thumbnail_url || m.media_url, link: m.permalink, at: m.timestamp, likes: m.like_count, commentsCount: m.comments_count,
+                    comments: [...missing, ...shown].map((c) => ({ id: c.id, text: c.text, from: c.username, at: c.timestamp, hidden: !!c.hidden, replies: (c.replies?.data || []).map((r) => ({ id: r.id, text: r.text, from: r.username })) })),
+                };
+            });
         }
         const data = await graph(`${page.id}/feed`, page.token, {
             params: { fields: 'id,message,created_time,full_picture,permalink_url,comments.limit(10){id,message,from,created_time,is_hidden,comments{id,message,from}}', limit: 10 },
@@ -207,9 +212,10 @@ const actions = {
         const page = mustPage(user);
         const { id, hidden, platform } = req.body || {};
         if (!id) throw Object.assign(new Error('Comment is required'), { status: 400 });
-        return platform === 'instagram'
-            ? graph(String(id), page.token, { method: 'POST', params: { hide: hidden ? 'true' : 'false' } })
-            : graph(String(id), page.token, { method: 'POST', params: { is_hidden: hidden ? 'true' : 'false' } });
+        if (platform !== 'instagram') return graph(String(id), page.token, { method: 'POST', params: { is_hidden: hidden ? 'true' : 'false' } });
+        const result = await graph(String(id), page.token, { method: 'POST', params: { hide: hidden ? 'true' : 'false' } });
+        await (hidden ? kv.sadd(hiddenKey(page), String(id)) : kv.srem(hiddenKey(page), String(id)));
+        return result;
     },
 
     // Delete a comment or a reply (spam, or the business's own reply written by mistake).
@@ -277,7 +283,7 @@ const actions = {
     // Remove everything Aurora keeps for this user (same as the data deletion callback).
     async deleteData(req, res, uid, user) {
         for (const page of user.pages || []) {
-            await kv.del(`aurora:page:${page.id}`, `aurora:events:${page.id}`, ...(page.ig ? [`aurora:ig:${page.ig.id}`] : []));
+            await kv.del(`aurora:page:${page.id}`, `aurora:events:${page.id}`, hiddenKey(page), ...(page.ig ? [`aurora:ig:${page.ig.id}`] : []));
         }
         await kv.del(userKey(uid));
         setSession(res, null);
@@ -307,6 +313,17 @@ async function instagramConversations(page) {
             .catch(() => ({}));
         return { ...thread, ...details };
     }));
+}
+
+// Instagram leaves a hidden comment out of its media's comments, so nobody could show it again. Aurora remembers the ids
+// (only the ids) of the comments hidden here and reads them one by one.
+const hiddenKey = (page) => `aurora:hidden:${page.id}`;
+async function hiddenInstagramComments(page) {
+    const ids = ((await kv.smembers(hiddenKey(page))) || []).slice(0, 30);
+    const found = await Promise.all(ids.map((id) => graph(String(id), page.token, {
+        params: { fields: 'id,text,username,timestamp,hidden,media{id},replies{id,text,username}' },
+    }).catch(() => null)));
+    return found.filter((c) => c?.hidden);
 }
 
 // The full Instagram list takes Meta 15 seconds or more; asking for one person's thread takes 2 or 3. So the people who
