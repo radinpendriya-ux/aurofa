@@ -76,5 +76,11 @@
       "destination": "/privacy",
       "permanent": true
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/tiktok-callback",
+      "destination": "/api/aurora?a=tiktokCallback"
+    }
   ]
 }

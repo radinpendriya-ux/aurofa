@@ -88,6 +88,10 @@
           $('#th-connect').textContent = user.threads ? 'Reconnect Threads' : 'Connect Threads';
           $('#th-disconnect').hidden = !user.threads;
           $('#pub-th').disabled = !user.threads;
+          $('#tt-status').textContent = user.tiktok ? '@' + (user.tiktok.username || user.tiktok.name) : 'Not connected';
+          $('#tt-status').className = `badge ${user.tiktok ? 'ok' : 'warn'}`;
+          $('#tt-connect').textContent = user.tiktok ? 'Reconnect TikTok' : 'Continue with TikTok';
+          $('#tt-disconnect').hidden = !user.tiktok;
           show(p ? state.view : 'settings');
      }
 
@@ -96,7 +100,7 @@
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
           if (!page() && view !== 'settings' && view !== 'business') return;
-          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, leads: loadForms, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
+          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, tiktok: loadTiktok, leads: loadForms, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
      }
 
      // ---------- inbox ----------
@@ -223,6 +227,79 @@
           }
      }
 
+
+     // ---------- TikTok ----------
+     const num = (v) => (v === undefined || v === null ? '–' : Number(v).toLocaleString('en-US'));
+     async function loadTiktok() {
+          const connected = !!state.user?.tiktok;
+          $('#tt-need').hidden = connected;
+          $('#tt-body').hidden = !connected;
+          $('#tt-who').textContent = connected ? '@' + (state.user.tiktok.username || state.user.tiktok.name) : '';
+          if (!connected) return;
+          const card = (title, value) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value}</div></div>`;
+          api('tiktokProfile').then((u) => {
+               $('#tt-profile').innerHTML = `<div class="row" style="gap:14px">${u.avatar_url ? `<img src="${esc(u.avatar_url)}" alt="" width="64" height="64" style="border-radius:50%">` : ''}<div><b style="font-size:18px">${esc(u.display_name)}</b>${u.is_verified ? ' <span class="badge ok">Verified</span>' : ''}<br><span class="muted">@${esc(u.username)}</span>${u.bio_description ? `<p style="margin:6px 0 0;white-space:pre-line">${esc(u.bio_description)}</p>` : ''}${u.profile_deep_link ? `<p style="margin:6px 0 0"><a href="${esc(u.profile_deep_link)}" target="_blank" rel="noopener">Open profile on TikTok</a></p>` : ''}</div></div>`;
+               $('#tt-stats').innerHTML = card('Followers', num(u.follower_count)) + card('Following', num(u.following_count)) + card('Likes', num(u.likes_count)) + card('Videos', num(u.video_count));
+          }).catch((e) => { $('#tt-profile').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; $('#tt-stats').innerHTML = ''; });
+          $('#tt-videos').innerHTML = '<p class="muted" style="padding:16px">Loading…</p>';
+          loadTiktokVideos();
+     }
+     async function loadTiktokVideos(cursor) {
+          try {
+               const d = await api('tiktokVideos', { params: cursor ? { cursor } : {} });
+               const rows = d.videos.map((v) => `<article class="item" style="display:flex;gap:12px;align-items:flex-start">${v.cover_image_url ? `<img src="${esc(v.cover_image_url)}" alt="" width="72" style="border-radius:8px;aspect-ratio:9/16;object-fit:cover">` : ''}<div style="flex:1"><div class="row" style="justify-content:space-between"><span class="muted" style="font-size:13px">${when(v.create_time * 1000)}${v.duration ? ` · ${v.duration}s` : ''}</span>${v.share_url ? `<a href="${esc(v.share_url)}" target="_blank" rel="noopener" style="font-size:13px">Open on TikTok</a>` : ''}</div><div style="margin:4px 0">${esc(v.title || v.video_description || '(no caption)')}</div><div class="row muted" style="font-size:14px;gap:14px"><span>▶ ${num(v.view_count)} views</span><span>♥ ${num(v.like_count)} likes</span><span>💬 ${num(v.comment_count)} comments</span><span>↗ ${num(v.share_count)} shares</span></div></div></article>`).join('');
+               if (!cursor) $('#tt-videos').innerHTML = rows || '<p class="muted" style="padding:16px">No public videos yet.</p>';
+               else $('#tt-videos').insertAdjacentHTML('beforeend', rows);
+               $('#tt-more').hidden = !d.more;
+               $('#tt-more').dataset.cursor = d.cursor || '';
+          } catch (e) { $('#tt-videos').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; }
+     }
+     function pickTiktokVideo() {
+          const file = $('#tt-file').files[0];
+          const video = $('#tt-preview');
+          $('#tt-result').innerHTML = '';
+          if (!file) { video.hidden = true; video.removeAttribute('src'); $('#tt-send').disabled = true; $('#tt-meta').textContent = ''; return; }
+          video.src = URL.createObjectURL(file);
+          video.hidden = false;
+          video.onloadedmetadata = () => {
+               const tooLong = video.duration > 600;
+               const tooBig = file.size > 1024 * 1048576;
+               $('#tt-meta').textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB · ${Math.round(video.duration)} s${tooLong ? ' · longer than 10 minutes, TikTok will not accept it' : ''}${tooBig ? ' · larger than 1 GB' : ''}`;
+               $('#tt-send').disabled = tooLong || tooBig;
+          };
+     }
+     async function sendTiktokVideo(event) {
+          event.preventDefault();
+          const file = $('#tt-file').files[0];
+          if (!file) return;
+          const btn = $('#tt-send');
+          btn.disabled = true;
+          const say = (html) => { $('#tt-result').innerHTML = html; };
+          try {
+               say('<p class="muted">Uploading your video…</p>');
+               const { pathname, clientToken } = await api('tiktokUploadToken', { method: 'POST', body: { name: file.name } });
+               const { put } = await import('https://esm.sh/@vercel/blob@2.9.0');
+               const blob = await put(pathname, file, { access: 'public', token: clientToken, contentType: file.type || 'video/mp4', multipart: file.size > 50 * 1048576 });
+               say('<p class="muted">Sending to TikTok…</p>');
+               const { id } = await api('tiktokSend', { method: 'POST', body: { url: blob.url } });
+               for (let i = 0; i < 40; i++) {
+                    const st = await api('tiktokStatus', { method: 'POST', body: { id } });
+                    if (st.status === 'SEND_TO_USER_INBOX' || st.status === 'PUBLISH_COMPLETE') {
+                         say('<p class="notice">Sent. Open the TikTok app: a notification in your inbox lets you finish the video (sound, caption, who can see it) and post it. After you post, it can take a few minutes to appear on your profile.</p>');
+                         $('#tt-file').value = '';
+                         $('#tt-preview').hidden = true; $('#tt-meta').textContent = '';
+                         return;
+                    }
+                    if (st.status === 'FAILED') throw new Error(`TikTok could not take the video${st.reason ? ` (${st.reason})` : ''}.`);
+                    say(`<p class="muted">TikTok is receiving the video… (${esc(st.status || 'processing')})</p>`);
+                    await new Promise((r) => setTimeout(r, 3000));
+               }
+               say('<p class="notice">TikTok is still processing the video. Check your TikTok inbox in a few minutes.</p>');
+          } catch (e) {
+               say(`<p class="notice error">${esc(e.message)}</p>`);
+               btn.disabled = false;
+          }
+     }
 
      // ---------- threads ----------
      async function loadThreads() {
@@ -412,6 +489,11 @@
                if (!confirm('Delete this from your Threads profile? This cannot be undone.')) return;
                try { await api('threadsRemove', { method: 'POST', body: { id: t.dataset.thdel } }); toast('Thread deleted'); return loadThreads(); } catch (e) { return toast(e.message, true); }
           }
+          if (t.id === 'tt-disconnect') {
+               if (!confirm('Disconnect TikTok? Aurora removes its access at TikTok and forgets this account.')) return;
+               try { setUser(await api('tiktokDisconnect', { method: 'POST' })); toast('TikTok disconnected'); } catch (e) { toast(e.message, true); } return;
+          }
+          if (t.id === 'tt-more') return loadTiktokVideos(t.dataset.cursor);
           if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }
           if (t.dataset.form) { $$('[data-form]').forEach((b) => (b.style.background = b === t ? 'var(--line)' : '')); return loadLeads(t.dataset.form); }
           if (t.dataset.delpost) {
@@ -452,6 +534,7 @@
           const form = event.target;
           if (form.id === 'composer') return sendReply(event);
           if (form.id === 'publish-form') return publish(event);
+          if (form.id === 'tt-form') return sendTiktokVideo(event);
           if (form.dataset.threply) {
                event.preventDefault();
                const input = $('input', form);
@@ -495,6 +578,9 @@
           }
           const th = new URLSearchParams(location.search).get('threads');
           if (th) { state.view = 'settings'; setTimeout(() => toast({ connected: 'Threads connected', cancelled: 'Threads was not connected', error: 'Threads could not be connected. Try again.' }[th] || th, th !== 'connected'), 800); history.replaceState(null, '', '/app'); }
+          const tt = new URLSearchParams(location.search).get('tiktok');
+          if (tt) { state.view = tt === 'connected' ? 'tiktok' : 'settings'; setTimeout(() => toast({ connected: 'TikTok connected', partial: 'TikTok connected without every permission. Reconnect and allow all of them to send videos.', cancelled: 'TikTok was not connected', page: 'Choose a Page first, then connect TikTok.', error: 'TikTok could not be connected. Try again.' }[tt] || tt, tt !== 'connected'), 800); history.replaceState(null, '', '/app'); }
+          $('#tt-file').addEventListener('change', pickTiktokVideo);
           try {
                setUser(await api('me'));
           } catch {

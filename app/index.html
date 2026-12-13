@@ -32,6 +32,7 @@ Continue with Facebook</button>
 <li>Read, reply to and hide comments on its posts and media.</li>
 <li>Read Page and Instagram insights.</li>
 <li>Publish posts you write to the Page and the Instagram account.</li>
+<li>If you connect TikTok (in Settings): see the account's profile, followers and video numbers, and send videos to its TikTok inbox as drafts.</li>
 <li>If you connect Threads (separately, in Settings): publish to your Threads profile, read and manage replies and mentions, and read Threads insights.</li>
 <li>Read the Page's Lead Ads forms and the leads people send through them.</li>
 <li>Read the business portfolio that owns the Page, to show its Pages, Instagram accounts and verification status.</li>
@@ -49,6 +50,7 @@ Continue with Facebook</button>
 <button data-view="comments">Comments</button>
 <button data-view="insights">Insights</button>
 <button data-view="threads">Threads</button>
+<button data-view="tiktok">TikTok</button>
 <button data-view="leads">Leads</button>
 <button data-view="business">Business</button>
 <button data-view="activity">Live activity</button>
@@ -101,6 +103,29 @@ Continue with Facebook</button>
 <div class="panel" id="th-posts" style="margin-bottom:16px"></div>
 <h3 style="margin:0 0 8px">Mentions</h3>
 <div class="panel" id="th-mentions"></div>
+</section>
+
+<section data-panel="tiktok" hidden>
+<div class="row" style="justify-content:space-between;margin-bottom:12px"><h2 style="margin:0">TikTok</h2><span id="tt-who" class="muted"></span></div>
+<p id="tt-need" class="notice" hidden>Connect a TikTok account in <a href="#" data-go="settings">Settings</a>.</p>
+<div id="tt-body" hidden>
+<div class="card" id="tt-profile" style="margin-bottom:16px"></div>
+<div class="grid" id="tt-stats" style="margin-bottom:16px"></div>
+<div class="card" style="margin-bottom:16px;max-width:720px">
+<h3 style="margin:0 0 6px">Send a video to TikTok</h3>
+<p class="muted" style="margin:0 0 12px">The video goes to the inbox of your TikTok app as a draft. Open the notification in TikTok to add sound, effects and a caption, choose who can see it, and post it there. Aurora adds nothing to your video.</p>
+<form id="tt-form" style="display:grid;gap:12px">
+<input type="file" id="tt-file" accept="video/mp4,video/quicktime,video/webm">
+<video id="tt-preview" controls playsinline hidden style="max-width:280px;max-height:420px;border-radius:10px;background:#000"></video>
+<p class="muted" id="tt-meta" style="margin:0;font-size:14px"></p>
+<div class="row"><button class="btn" id="tt-send" disabled>Send to TikTok</button><span class="muted" style="font-size:13px">MP4, MOV or WebM, up to 10 minutes. Nothing is sent before you press the button.</span></div>
+<div id="tt-result"></div>
+</form>
+</div>
+<h3 style="margin:0 0 8px">Your videos</h3>
+<div class="panel" id="tt-videos"></div>
+<div class="row" style="margin-top:8px"><button class="btn ghost small" id="tt-more" hidden>Load more</button></div>
+</div>
 </section>
 
 <section data-panel="leads" hidden>
@@ -159,6 +184,11 @@ Continue with Facebook</button>
 <p class="muted">Connect your Threads profile with Threads Login to publish to it and manage its replies, mentions and insights here.</p>
 <div class="row" style="margin-top:12px"><a class="btn small" id="th-connect" href="/api/aurora?a=threadsConnect">Connect Threads</a><button class="btn ghost small" id="th-disconnect" hidden>Disconnect Threads</button></div>
 </div>
+<div class="card" style="margin-bottom:16px">
+<div class="row" style="justify-content:space-between"><h3 style="margin:0">TikTok</h3><span id="tt-status" class="badge warn">Not connected</span></div>
+<p class="muted">Connect a TikTok account with Login Kit to see its profile, followers and video numbers here and send videos to it as drafts. You can disconnect at any time; Aurora then removes its access at TikTok too.</p>
+<div class="row" style="margin-top:12px"><a class="btn small" id="tt-connect" href="/api/aurora?a=tiktokConnect">Continue with TikTok</a><button class="btn ghost small" id="tt-disconnect" hidden>Disconnect TikTok</button></div>
+</div>
 <div class="card">
 <h3>Your data</h3>
 <p class="muted">Remove your access tokens, Page list and stored notifications from Aurora. Your messages and comments stay on Facebook and Instagram.</p>
@@ -168,7 +198,7 @@ Continue with Facebook</button>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app/app.js?v=202612131400"></script>
+<script src="/app/app.js?v=202612131700"></script>
 <script src="/assets/visit.js" defer></script>
 </body>
 </html>

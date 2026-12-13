@@ -6,6 +6,8 @@ import { kv } from '@vercel/kv';
 import crypto from 'node:crypto';
 import { searchReport } from './_search.js';
 import { today } from './visit.js';
+import { del as blobDel, list as blobList } from '@vercel/blob';
+import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 
 const GRAPH = 'https://graph.facebook.com/v26.0';
 const APP_ID = process.env.AURORA_APP_ID || '1211180407761002';
@@ -18,6 +20,14 @@ const THREADS_APP_ID = process.env.AURORA_THREADS_APP_ID || '1676496403922948';
 const THREADS_APP_SECRET = process.env.AURORA_THREADS_APP_SECRET;
 const THREADS_REDIRECT = 'https://www.aurofa.com/api/aurora?a=threadsCallback';
 const THREADS_SCOPES = 'threads_basic,threads_content_publish,threads_delete,threads_read_replies,threads_manage_replies,threads_manage_mentions,threads_manage_insights';
+// TikTok (TikTok for Developers app "Aurora AI Agent", Login Kit + Content Posting API "Upload to TikTok").
+const TIKTOK_API = 'https://open.tiktokapis.com/v2';
+const TIKTOK_KEY = process.env.AURORA_TIKTOK_CLIENT_KEY;
+const TIKTOK_SECRET = process.env.AURORA_TIKTOK_CLIENT_SECRET;
+const TIKTOK_REDIRECT = 'https://www.aurofa.com/api/tiktok-callback';
+const TIKTOK_SCOPES = 'user.info.basic,user.info.profile,user.info.stats,video.list,video.upload';
+// Videos for TikTok wait in Aurora's Vercel Blob store (a URL prefix verified in the TikTok app) until TikTok pulls them.
+const TIKTOK_MEDIA_PREFIX = 'https://bjosfnqccskcmgzk.public.blob.vercel-storage.com/tiktok/';
 const SESSION_DAYS = 30;
 
 // ---------- crypto helpers ----------
@@ -130,6 +140,66 @@ async function threadsPublish(t, params) {
     return { id: done.id, link: post.permalink || null };
 }
 
+// ---------- TikTok ----------
+// One TikTok account per Page (user.tiktokByPage), like Threads. Its tokens live encrypted under aurora:tiktok:{open_id}.
+// Access tokens last 2 hours, refresh tokens 180 days; every refresh returns a new refresh token, which replaces the old one.
+async function tiktokCall(path, token, { method = 'GET', query, body } = {}) {
+    const url = new URL(`${TIKTOK_API}/${path}`);
+    for (const [k, v] of Object.entries(query || {})) url.searchParams.set(k, String(v));
+    const response = await fetch(url, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json; charset=UTF-8' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || (json.error && json.error.code && json.error.code !== 'ok')) {
+        const known = {
+            spam_risk_too_many_pending_share: 'TikTok allows at most 5 videos waiting in your TikTok inbox per 24 hours. Finish or delete the ones waiting in TikTok, then try again.',
+            rate_limit_exceeded: 'TikTok is receiving too many requests. Wait a minute and try again.',
+            scope_not_authorized: 'Aurora does not have this TikTok permission. Reconnect TikTok in Settings and allow it.',
+            access_token_invalid: 'Your TikTok connection expired. Reconnect TikTok in Settings.',
+        };
+        const code = json.error?.code;
+        throw Object.assign(new Error(known[code] || json.error?.message || `TikTok ${response.status}`), { status: response.status === 401 ? 409 : 400 });
+    }
+    return json.data || {};
+}
+async function tiktokToken(params) {
+    const response = await fetch(`${TIKTOK_API}/oauth/token/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Cache-Control': 'no-cache' },
+        body: new URLSearchParams({ client_key: TIKTOK_KEY, client_secret: TIKTOK_SECRET, ...params }),
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!json.access_token) throw Object.assign(new Error(json.error_description || 'TikTok did not return a token'), { status: 400 });
+    return json;
+}
+const tiktokProfile = (user) => (user.selected && user.tiktokByPage?.[user.selected]) || null;
+async function tiktokOf(user) {
+    const profile = tiktokProfile(user);
+    if (!profile) return null;
+    const stored = await kv.get(`aurora:tiktok:${profile.openId}`);
+    const t = stored ? unseal(stored.data) : null;
+    if (!t) return null;
+    if (t.accessExp < Date.now() + 120e3) {
+        if (t.refreshExp < Date.now()) return null;
+        const fresh = await tiktokToken({ grant_type: 'refresh_token', refresh_token: t.refresh });
+        Object.assign(t, { access: fresh.access_token, accessExp: Date.now() + fresh.expires_in * 1000, refresh: fresh.refresh_token, refreshExp: Date.now() + fresh.refresh_expires_in * 1000, scope: fresh.scope });
+        await kv.set(`aurora:tiktok:${t.openId}`, { uid: stored.uid, data: seal(t) });
+    }
+    return t;
+}
+function mustTiktok(t) {
+    if (!t) throw Object.assign(new Error('Connect TikTok in Settings first.'), { status: 409 });
+    return t;
+}
+// Videos left in the store (a draft never sent, or TikTok never pulled it) are removed after 24 hours.
+async function tiktokCleanup() {
+    const { blobs } = await blobList({ prefix: 'tiktok/', limit: 100 }).catch(() => ({ blobs: [] }));
+    const old = blobs.filter((b) => Date.now() - new Date(b.uploadedAt).getTime() > 86400e3).map((b) => b.url);
+    if (old.length) await blobDel(old).catch(() => {});
+}
+
 // ---------- storage ----------
 const userKey = (uid) => `aurora:user:${uid}`;
 async function loadUser(uid) {
@@ -166,7 +236,7 @@ const actions = {
         const token = exchanged.access_token || shortToken;
         const me = await graph('me', token, { params: { fields: 'id,name' } });
         const old = (await loadUser(me.id)) || {};
-        const user = { id: me.id, name: me.name, token, pages: await fetchPages(token), selected: old.selected || null, threads: old.threads, threadsByPage: old.threadsByPage, connectedAt: new Date().toISOString() };
+        const user = { id: me.id, name: me.name, token, pages: await fetchPages(token), selected: old.selected || null, threads: old.threads, threadsByPage: old.threadsByPage, tiktokByPage: old.tiktokByPage, connectedAt: new Date().toISOString() };
         if (!currentPage(user)) user.selected = null;
         await saveUser(me.id, user);
         setSession(res, me.id);
@@ -579,6 +649,100 @@ const actions = {
         return { username: t.username, ...out };
     },
 
+    // ---------- TikTok (Login Kit, Display data, Upload to TikTok) ----------
+    // Start TikTok Login Kit for the chosen Page. The state is signed with the session (CSRF check in the callback).
+    async tiktokConnect(req, res, uid, user) {
+        if (!TIKTOK_KEY || !TIKTOK_SECRET) throw Object.assign(new Error('TikTok is not configured yet.'), { status: 500 });
+        if (!user.selected) { res.writeHead(302, { Location: '/app?tiktok=page' }).end(); return; }
+        const exp = Date.now() + 15 * 60e3;
+        const state = `${uid}.${exp}.${crypto.createHmac('sha256', key()).update(`tiktok.${uid}.${exp}`).digest('hex')}`;
+        const url = `https://www.tiktok.com/v2/auth/authorize/?${new URLSearchParams({ client_key: TIKTOK_KEY, scope: TIKTOK_SCOPES, response_type: 'code', redirect_uri: TIKTOK_REDIRECT, state })}`;
+        res.writeHead(302, { Location: url }).end();
+    },
+    // Public: TikTok sends the person back here (https://www.aurofa.com/api/tiktok-callback, a rewrite to this action).
+    async tiktokCallback(req, res) {
+        const back = (q) => res.writeHead(302, { Location: `/app?${q}` }).end();
+        const [uid, exp, mac] = String(req.query.state || '').split('.');
+        const good = uid && exp && mac && Number(exp) > Date.now() && crypto.createHmac('sha256', key()).update(`tiktok.${uid}.${exp}`).digest('hex') === mac;
+        if (!good || sessionUser(req) !== uid) return back('tiktok=error');
+        if (req.query.error || !req.query.code) return back('tiktok=cancelled');
+        const tok = await tiktokToken({ code: String(req.query.code), grant_type: 'authorization_code', redirect_uri: TIKTOK_REDIRECT }).catch(() => null);
+        if (!tok) return back('tiktok=error');
+        const me = await tiktokCall('user/info/', tok.access_token, { query: { fields: 'open_id,avatar_url,display_name,username' } }).then((d) => d.user || {}).catch(() => ({}));
+        const user = await loadUser(uid);
+        if (!user?.selected) return back('tiktok=error');
+        const profile = { openId: tok.open_id, username: me.username || null, name: me.display_name || null, picture: me.avatar_url || null };
+        await kv.set(`aurora:tiktok:${tok.open_id}`, { uid, data: seal({ ...profile, access: tok.access_token, accessExp: Date.now() + tok.expires_in * 1000, refresh: tok.refresh_token, refreshExp: Date.now() + tok.refresh_expires_in * 1000, scope: tok.scope }) });
+        user.tiktokByPage = { ...(user.tiktokByPage || {}), [user.selected]: profile };
+        await saveUser(uid, user);
+        return back(`tiktok=${(tok.scope || '').includes('video.upload') ? 'connected' : 'partial'}`);
+    },
+    // Disconnect: revoke the token at TikTok (Aurora leaves the person's connected apps) and forget it here.
+    async tiktokDisconnect(req, res, uid, user) {
+        const profile = tiktokProfile(user);
+        if (profile) {
+            const t = await tiktokOf(user).catch(() => null);
+            if (t) await fetch(`${TIKTOK_API}/oauth/revoke/`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: TIKTOK_KEY, client_secret: TIKTOK_SECRET, token: t.access }) }).catch(() => {});
+            await kv.del(`aurora:tiktok:${profile.openId}`);
+            delete user.tiktokByPage[user.selected];
+            await saveUser(uid, user);
+        }
+        return publicUser(user);
+    },
+    // Profile and totals (user.info.basic, user.info.profile, user.info.stats), read live.
+    async tiktokProfile(req, res, uid, user) {
+        const t = mustTiktok(await tiktokOf(user));
+        const data = await tiktokCall('user/info/', t.access, { query: { fields: 'open_id,avatar_url,display_name,username,bio_description,profile_deep_link,is_verified,follower_count,following_count,likes_count,video_count' } });
+        return data.user || {};
+    },
+    // The account's public videos with their numbers (video.list), newest first, 20 per page.
+    async tiktokVideos(req, res, uid, user) {
+        const t = mustTiktok(await tiktokOf(user));
+        const cursor = Number(req.query.cursor) || undefined;
+        const data = await tiktokCall('video/list/', t.access, {
+            method: 'POST',
+            query: { fields: 'id,title,video_description,cover_image_url,share_url,create_time,duration,view_count,like_count,comment_count,share_count' },
+            body: { max_count: 20, ...(cursor ? { cursor } : {}) },
+        });
+        return { videos: data.videos || [], cursor: data.cursor || null, more: !!data.has_more };
+    },
+    // A short-lived token that lets the browser put one video straight into Aurora's Blob store (videos are too big
+    // to pass through this function). Only under tiktok/, only video types, at most 1 GB.
+    async tiktokUploadToken(req, res, uid, user) {
+        mustTiktok(tiktokProfile(user) && {});
+        const name = String(req.body?.name || 'video.mp4').replace(/[^\w.-]/g, '_').slice(-60);
+        const pathname = `tiktok/${crypto.randomBytes(12).toString('hex')}-${name}`;
+        const clientToken = await generateClientTokenFromReadWriteToken({
+            pathname, allowedContentTypes: ['video/mp4', 'video/quicktime', 'video/webm'], maximumSizeInBytes: 1024 * 1024 * 1024,
+            validUntil: Date.now() + 30 * 60e3, addRandomSuffix: false,
+        });
+        return { pathname, clientToken };
+    },
+    // Send the uploaded video to the creator's TikTok inbox (video.upload, PULL_FROM_URL from the verified prefix).
+    // The creator finishes it in the TikTok app (sound, effects, caption, privacy) and posts it there.
+    async tiktokSend(req, res, uid, user) {
+        const t = mustTiktok(await tiktokOf(user));
+        const url = String(req.body?.url || '');
+        if (!url.startsWith(TIKTOK_MEDIA_PREFIX)) throw Object.assign(new Error('Upload the video first.'), { status: 400 });
+        tiktokCleanup();
+        const data = await tiktokCall('post/publish/inbox/video/init/', t.access, { method: 'POST', body: { source_info: { source: 'PULL_FROM_URL', video_url: url } } });
+        await kv.set(`aurora:ttpub:${data.publish_id}`, url, { ex: 86400 });
+        return { id: data.publish_id };
+    },
+    // Where the video is: TikTok downloading it, waiting in the creator's inbox, or failed. Once TikTok has it, the
+    // copy in Aurora's store is deleted.
+    async tiktokStatus(req, res, uid, user) {
+        const t = mustTiktok(await tiktokOf(user));
+        const id = String(req.body?.id || '');
+        if (!/^[\w.-]+$/.test(id)) throw Object.assign(new Error('Video is required'), { status: 400 });
+        const data = await tiktokCall('post/publish/status/fetch/', t.access, { method: 'POST', body: { publish_id: id } });
+        if (['SEND_TO_USER_INBOX', 'PUBLISH_COMPLETE', 'FAILED'].includes(data.status)) {
+            const url = await kv.get(`aurora:ttpub:${id}`);
+            if (url) { await blobDel(String(url)).catch(() => {}); await kv.del(`aurora:ttpub:${id}`); }
+        }
+        return { status: data.status, reason: data.fail_reason || null };
+    },
+
     // WhatsApp numbers of Aurora's clients (owner only): the last events api/aurora-webhook.js kept for one number.
     async waEvents(req, res, uid) {
         if (!isOwner(uid)) throw Object.assign(new Error('Hanya pemilik.'), { status: 403 });
@@ -619,6 +783,7 @@ const actions = {
             await kv.del(`aurora:page:${page.id}`, `aurora:events:${page.id}`, hiddenKey(page), ...(page.ig ? [`aurora:ig:${page.ig.id}`] : []));
         }
         for (const t of [user.threads, ...Object.values(user.threadsByPage || {})].filter(Boolean)) await kv.del(`aurora:threads:${t.id}`);
+        for (const t of Object.values(user.tiktokByPage || {})) await kv.del(`aurora:tiktok:${t.openId}`);
         await kv.del(userKey(uid));
         setSession(res, null);
         return { ok: true };
@@ -695,6 +860,7 @@ function publicUser(user) {
         id: user.id, name: user.name, selected: user.selected,
         pages: (user.pages || []).map(({ token, ...rest }) => rest),
         threads: (() => { const t = threadsProfile(user); return t ? { id: t.id, username: t.username, picture: t.picture } : null; })(),
+        tiktok: (() => { const t = tiktokProfile(user); return t ? { username: t.username, name: t.name, picture: t.picture } : null; })(),
     };
 }
 
@@ -714,8 +880,8 @@ export default async function handler(req, res) {
     const action = actions[name];
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
-    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights'];
+    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback';
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
         if (open) { const out = await action(req, res); return res.writableEnded ? undefined : res.json(out); }
