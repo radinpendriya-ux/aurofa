@@ -133,7 +133,7 @@ Sign in with Google</a>
 <div class="row"><label>Visibility <select id="yt-privacy" style="width:auto"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
 <label class="row" style="gap:6px"><input type="checkbox" id="yt-kids"> Made for kids</label></div>
 <div><button class="btn" id="yt-send">Upload to YouTube</button> <span id="yt-progress" class="muted"></span></div>
-<p class="muted" style="font-size:13px">By uploading you confirm the video follows YouTube's Terms of Service and Community Guidelines and that you own the rights to it.</p>
+<p class="muted" style="font-size:13px">By uploading you confirm the video follows <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a> and <a href="https://www.youtube.com/howyoutubeworks/policies/community-guidelines/" target="_blank" rel="noopener">Community Guidelines</a> and that you own the rights to it.</p>
 </form>
 </div>
 </section>
@@ -147,7 +147,7 @@ Sign in with Google</a>
 <div class="row" style="margin-top:12px"><a class="btn ghost small" href="/api/work?a=login&amp;consent=1">Review Google access</a><button class="btn ghost small" id="logout">Sign out</button></div>
 </div>
 <div class="card" style="max-width:720px;margin-bottom:16px">
-<h3>YouTube</h3>
+<h3>YouTube</h3><p class="muted">After 30 days without renewed authorization, reconnect YouTube. <a href="/privacy#youtube">YouTube data and privacy</a></p>
 <p id="set-yt"></p>
 <div class="row" style="margin-top:12px"><a class="btn ghost small" id="yt-connect" href="/api/work?a=ytConnect">Connect YouTube</a><button class="btn ghost small" id="yt-disconnect" hidden>Disconnect YouTube</button></div>
 </div>
@@ -160,6 +160,6 @@ Sign in with Google</a>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/work/app.js?v=202612131330"></script>
+<script src="/work/app.js?v=202612131410"></script>
 </body>
 </html>

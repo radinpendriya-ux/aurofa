@@ -65,11 +65,32 @@ const emailKey = (email) => `work:email:${email}`;
 const projectKey = (id) => `work:project:${id}`;
 const indexKey = (email) => `work:projects:${email}`;
 const linkKey = (taskId) => `work:gtask:${taskId}`;
+// Only reconnecting or refreshing a YouTube grant extends its lifetime.
+const ytKey = (uid) => `work:youtube:${uid}`;
+const ytTTL = 30 * 86400;
+const saveUser = ({ yt, ...profile }) => kv.set(userKey(profile.id), seal(profile));
 async function loadUser(uid) {
     const v = await kv.get(userKey(uid));
-    return v ? unseal(v) : null;
+    const profile = v && unseal(v);
+    if (!profile) return null;
+    if (profile.yt) {
+        // Move legacy grants atomically, without overwriting a concurrent disconnect.
+        const { yt, ...rest } = profile;
+        await kv.eval(`
+            if redis.call('GET',KEYS[1]) == ARGV[1] then
+                redis.call('SET',KEYS[2],ARGV[2],'EX',ARGV[3],'NX')
+                redis.call('SET',KEYS[1],ARGV[4])
+            end
+            return 1`, [userKey(uid), ytKey(uid)], [v, seal(yt), ytTTL, seal(rest)]);
+        delete profile.yt;
+    }
+    const grant = await kv.get(ytKey(uid));
+    if (grant) {
+        profile.yt = unseal(grant);
+        if (profile.yt) Object.defineProperty(profile.yt, 'revision', { value: grant });
+    }
+    return profile;
 }
-const saveUser = (user) => kv.set(userKey(user.id), seal(user));
 const loadProject = (id) => kv.get(projectKey(id));
 const saveProject = (p) => kv.set(projectKey(p.id), { ...p, updatedAt: new Date().toISOString() });
 const newId = () => crypto.randomUUID();
@@ -86,6 +107,7 @@ async function token(params, creds = { client_id: CLIENT_ID, client_secret: CLIE
         body: new URLSearchParams({ ...creds, ...params }),
     });
     const j = await r.json().catch(() => ({}));
+    if (!r.ok && j.error === 'invalid_grant' && params.grant_type === 'refresh_token' && creds === YT_CREDS) throw Object.assign(fail(409, 'Reconnect YouTube in Settings.'), { invalidGrant: true });
     if (!r.ok) throw fail(r.status === 400 ? 401 : 424, j.error === 'invalid_grant' ? 'Your Google connection expired. Please sign in with Google again.' : 'Google sign-in failed');
     return j;
 }
@@ -467,10 +489,17 @@ function mustYt(user) {
 async function ytToken(user) {
     const yt = mustYt(user);
     if (yt.access && yt.exp > Date.now() + 60e3) return yt.access;
-    const t = await token({ grant_type: 'refresh_token', refresh_token: yt.refresh }, YT_CREDS);
+    let t;
+    try {
+        t = await token({ grant_type: 'refresh_token', refresh_token: yt.refresh }, YT_CREDS);
+    } catch (e) {
+        if (!e.invalidGrant) throw e;
+        if (yt.revision) await kv.eval("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0", [ytKey(user.id)], [yt.revision]);
+        throw fail(409, 'Reconnect YouTube in Settings.');
+    }
     yt.access = t.access_token;
     yt.exp = Date.now() + (t.expires_in || 3600) * 1000;
-    await saveUser(user);
+    if (yt.revision) await kv.eval("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3]) end return 0", [ytKey(user.id)], [yt.revision, seal(yt), ytTTL]);
     return yt.access;
 }
 async function youtube(user, url, { method = 'GET', body, query } = {}) {
@@ -511,17 +540,17 @@ const ytActions = {
         if (!c) {
             await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
             delete user.yt;
-            await saveUser(user);
+            await kv.del(ytKey(user.id));
             return back('nochannel');
         }
         user.yt.channel = { id: c.id, title: c.snippet?.title, thumb: c.snippet?.thumbnails?.default?.url };
-        await saveUser(user);
+        await kv.set(ytKey(user.id), seal(user.yt), { ex: ytTTL });
         return back(YT_SCOPES.every((s) => user.yt.scopes.includes(s)) ? 'connected' : 'partial');
     },
     async ytDisconnect(req, res, user) {
         if (user.yt?.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
         delete user.yt;
-        await saveUser(user);
+        await kv.del(ytKey(user.id));
         return { ok: true };
     },
     async ytOverview(req, res, user) {
@@ -550,9 +579,12 @@ const ytActions = {
     },
     async ytComments(req, res, user) {
         const yt = mustYt(user);
-        const r = await youtube(user, `${YT}/commentThreads`, { query: { part: 'snippet,replies', allThreadsRelatedToChannelId: req.query.video ? undefined : yt.channel.id, videoId: clean(req.query.video, 40) || undefined, maxResults: 30, order: 'time', pageToken: clean(req.query.page, 200) } });
-        const c = (s) => ({ id: s.id, author: s.snippet.authorDisplayName, avatar: s.snippet.authorProfileImageUrl, text: s.snippet.textOriginal ?? s.snippet.textDisplay, at: s.snippet.publishedAt, likes: s.snippet.likeCount, mine: s.snippet.authorChannelId?.value === yt.channel.id });
-        return { threads: (r.items || []).map((t) => ({ id: t.id, video: t.snippet.videoId, top: c({ id: t.snippet.topLevelComment.id, snippet: t.snippet.topLevelComment.snippet }), replies: (t.replies?.comments || []).map((x) => c(x)).reverse(), canReply: t.snippet.canReply })), next: r.nextPageToken || null };
+        const r = await youtube(user, `${YT}/commentThreads`, { query: { part: 'snippet,replies', textFormat: 'plainText', allThreadsRelatedToChannelId: req.query.video ? undefined : yt.channel.id, videoId: clean(req.query.video, 40) || undefined, maxResults: 30, order: 'time', pageToken: clean(req.query.page, 200) } });
+        const ids = [...new Set((r.items || []).map(t => t.snippet.videoId).filter(Boolean))];
+        const videos = ids.length ? await youtube(user, `${YT}/videos`, { query: { part: 'snippet', id: ids.join(','), fields: 'items(id,snippet(title,channelTitle))' } }) : {};
+        const info = new Map((videos.items || []).map(v => [v.id, v.snippet]));
+        const c = (s) => ({ id: s.id, author: s.snippet.authorDisplayName, avatar: s.snippet.authorProfileImageUrl, text: s.snippet.textDisplay, at: s.snippet.publishedAt, likes: s.snippet.likeCount, mine: s.snippet.authorChannelId?.value === yt.channel.id });
+        return { threads: (r.items || []).map((t) => ({ id: t.id, video: t.snippet.videoId, title: info.get(t.snippet.videoId)?.title, channel: info.get(t.snippet.videoId)?.channelTitle, top: c({ id: t.snippet.topLevelComment.id, snippet: t.snippet.topLevelComment.snippet }), replies: (t.replies?.comments || []).map((x) => c(x)).reverse(), canReply: t.snippet.canReply })), next: r.nextPageToken || null };
     },
     async ytReply(req, res, user) {
         mustYt(user);
@@ -718,7 +750,7 @@ const actions = {
         }
         if (user.yt?.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
         if (user.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.refresh)}`, { method: 'POST' }).catch(() => {});
-        await kv.del(userKey(user.id), emailKey(user.email), indexKey(user.email));
+        await kv.del(userKey(user.id), ytKey(user.id), emailKey(user.email), indexKey(user.email));
         setCookies(res, sessionCookie(null));
         return { ok: true };
     },
