@@ -17,8 +17,8 @@
      }
      const card = (title, value, note, chg) => `<div class="card"><p class="muted" style="margin:0">${title}</p><div class="kpi">${value}</div>${chg || ''}<p style="font-size:13px">${note}</p></div>`;
      const chart = (rows, key, label) => {
-          const max = Math.max(1, ...rows.map((r) => r[key]));
-          return rows.length ? `<div class="chart" role="img" aria-label="${label}">${rows.map((r) => `<div style="height:${(r[key] / max) * 100}%" title="${date(r.date)}: ${num(r[key])}"></div>`).join('')}</div><div class="axis"><span>${date(rows[0].date)}</span><span>Tertinggi ${num(max)}</span><span>${date(rows.at(-1).date)}</span></div>` : '';
+          const max = Math.max(0, ...rows.map((r) => r[key]));
+          return rows.length ? `<div class="chart" role="img" aria-label="${label}">${rows.map((r) => `<div style="height:${(r[key] / (max || 1)) * 100}%" title="${date(r.date)}: ${num(r[key])}"></div>`).join('')}</div><div class="axis"><span>${date(rows[0].date)}</span><span>Tertinggi ${num(max)}</span><span>${date(rows.at(-1).date)}</span></div>` : '';
      };
      const bars = (title, group, name) => {
           const rows = Object.entries(group).sort((a, b) => b[1] - a[1]).slice(0, 10);
