@@ -656,7 +656,7 @@ const actions = {
         if (!user.selected) { res.writeHead(302, { Location: '/app?tiktok=page' }).end(); return; }
         const exp = Date.now() + 15 * 60e3;
         const state = `${uid}.${exp}.${crypto.createHmac('sha256', key()).update(`tiktok.${uid}.${exp}`).digest('hex')}`;
-        const url = `https://www.tiktok.com/v2/auth/authorize/?${new URLSearchParams({ client_key: TIKTOK_KEY, scope: TIKTOK_SCOPES, response_type: 'code', redirect_uri: TIKTOK_REDIRECT, state })}`;
+        const url = `https://www.tiktok.com/v2/auth/authorize/?${new URLSearchParams({ client_key: TIKTOK_KEY, scope: TIKTOK_SCOPES, response_type: 'code', redirect_uri: TIKTOK_REDIRECT, state, disable_auto_auth: '1' })}`;
         res.writeHead(302, { Location: url }).end();
     },
     // Public: TikTok sends the person back here (https://www.aurofa.com/api/tiktok-callback, a rewrite to this action).
