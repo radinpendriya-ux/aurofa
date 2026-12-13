@@ -147,16 +147,17 @@ Sign in with Google</a>
 <div class="row" style="margin-top:12px"><a class="btn ghost small" href="/api/work?a=login&amp;consent=1">Review Google access</a><button class="btn ghost small" id="logout">Sign out</button></div>
 </div>
 <div class="card" style="max-width:720px;margin-bottom:16px">
-<h3>YouTube</h3><p class="muted">After 30 days without renewed authorization, reconnect YouTube. <a href="/privacy#youtube">YouTube data and privacy</a></p>
+<h3>YouTube</h3><p class="muted">After 30 days without renewed authorization, reconnect YouTube. Disconnecting removes Aurora's stored YouTube tokens and channel info only and does not delete your videos or comments on YouTube (to delete data on YouTube, use YouTube directly). <a href="/privacy#youtube">YouTube data and privacy</a> · <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a></p>
 <p id="set-yt"></p>
 <div class="row" style="margin-top:12px"><a class="btn ghost small" id="yt-connect" href="/api/work?a=ytConnect">Connect YouTube</a><button class="btn ghost small" id="yt-disconnect" hidden>Disconnect YouTube</button></div>
 </div>
 <div class="card" style="max-width:720px">
 <h3>Disconnect and delete my data</h3>
-<p>Aurora revokes its Google access and deletes your account, the projects you own and your place in other projects. The "Aurora - Tasks" list and "Aurora" calendar stay in your Google account so you keep your data; you can delete them there. You can also remove access any time at <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener">myaccount.google.com/connections</a>.</p>
+<p>Aurora revokes its Google and YouTube access and deletes your account, stored tokens, the projects you own and your place in other projects. The "Aurora - Tasks" list, "Aurora" calendar, and your YouTube channel, videos and comments stay in your Google/YouTube account so you keep your data; to delete data on YouTube, use YouTube directly. You can also remove access any time at <a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener">security.google.com/settings/security/permissions</a> or <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener">myaccount.google.com/connections</a>.</p>
 <button class="btn" id="delete-account" style="background:var(--bad);margin-top:12px">Disconnect and delete</button>
 </div>
 </section>
+<p class="muted" style="margin-top:28px;padding-top:12px;border-top:1px solid var(--line);font-size:13px"><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> · <a href="/data-deletion">Data deletion</a></p>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
