@@ -734,7 +734,7 @@ const actions = {
     async tiktokStatus(req, res, uid, user) {
         const t = mustTiktok(await tiktokOf(user));
         const id = String(req.body?.id || '');
-        if (!/^[\w.-]+$/.test(id)) throw Object.assign(new Error('Video is required'), { status: 400 });
+        if (!/^[\w.~:-]{1,100}$/.test(id)) throw Object.assign(new Error('Video is required'), { status: 400 });
         const data = await tiktokCall('post/publish/status/fetch/', t.access, { method: 'POST', body: { publish_id: id } });
         if (['SEND_TO_USER_INBOX', 'PUBLISH_COMPLETE', 'FAILED'].includes(data.status)) {
             const url = await kv.get(`aurora:ttpub:${id}`);
