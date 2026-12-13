@@ -86,7 +86,7 @@ async function token(params) {
         body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...params }),
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw fail(r.status === 400 ? 401 : 502, j.error === 'invalid_grant' ? 'Your Google connection expired. Please sign in with Google again.' : 'Google sign-in failed');
+    if (!r.ok) throw fail(r.status === 400 ? 401 : 424, j.error === 'invalid_grant' ? 'Your Google connection expired. Please sign in with Google again.' : 'Google sign-in failed');
     return j;
 }
 async function accessToken(user) {
@@ -108,7 +108,7 @@ async function google(user, url, { method = 'GET', body, query } = {}) {
     });
     if (r.status === 204) return {};
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(fail(r.status === 404 ? 404 : r.status === 403 ? 403 : 502, j.error?.message || `Google error ${r.status}`), { google: true });
+    if (!r.ok) throw Object.assign(fail(r.status === 404 ? 404 : r.status === 403 ? 403 : 424, j.error?.message || `Google error ${r.status}`), { google: true });
     return j;
 }
 const TASKS = 'https://tasks.googleapis.com/tasks/v1';
@@ -413,7 +413,7 @@ async function openai(messages) {
         body: JSON.stringify({ model: OPENAI_MODEL, messages, tools: TOOLS, parallel_tool_calls: false }),
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw fail(502, r.status === 429 ? 'The AI assistant is busy or out of credit. Please try again later.' : 'The AI assistant is not available right now.');
+    if (!r.ok) throw fail(424, r.status === 429 ? 'The AI assistant is busy or out of credit. Please try again later.' : 'The AI assistant is not available right now.');
     return j.choices?.[0]?.message;
 }
 async function chat(user, body) {
@@ -437,7 +437,7 @@ async function chat(user, body) {
     const done = [];
     for (let step = 0; step < 6; step++) {
         const msg = await openai(messages);
-        if (!msg) throw fail(502, 'The AI assistant did not answer');
+        if (!msg) throw fail(424, 'The AI assistant did not answer');
         messages.push(msg);
         if (!msg.tool_calls?.length) return { reply: msg.content || '', actions: done };
         for (const call of msg.tool_calls) {
