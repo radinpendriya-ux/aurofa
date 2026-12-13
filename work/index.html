@@ -47,6 +47,7 @@ Sign in with Google</a>
 <li>Your name, email address and profile picture, to sign you in and to let teammates add you to projects.</li>
 <li><b>Google Tasks:</b> Aurora creates one list called "Aurora - Tasks" and adds, changes and completes the tasks you and your projects give you there. It does not use your other task lists.</li>
 <li><b>Google Calendar:</b> Aurora creates one calendar called "Aurora" and adds or removes events only on that calendar. It cannot see your other calendars.</li>
+<li><b>YouTube (only if you connect it in Settings):</b> see your channel, videos and YouTube Analytics, reply to comments, and upload the videos you choose.</li>
 </ul>
 <p>The AI assistant only acts when you ask it to, and only on the list, calendar and projects above. Google data is not used for ads and not used to train AI models. You can disconnect and delete your data at any time in Settings. <a href="/privacy#google">Privacy Policy</a> · <a href="/terms">Terms</a></p>
 </div>
@@ -59,6 +60,7 @@ Sign in with Google</a>
 <button data-view="tasks">My tasks</button>
 <button data-view="projects">Projects</button>
 <button data-view="calendar">Calendar</button>
+<button data-view="youtube">YouTube</button>
 <button data-view="settings">Settings</button>
 </aside>
 <main class="main">
@@ -115,6 +117,27 @@ Sign in with Google</a>
 <div class="panel" id="ev-list"></div>
 </section>
 
+<section data-panel="youtube" hidden>
+<div class="row" style="justify-content:space-between"><h2 style="margin:0">YouTube</h2><span class="muted" style="font-size:14px" id="yt-who"></span></div>
+<p id="yt-need" class="notice" hidden>Connect your YouTube channel to see its numbers, answer comments and upload videos. <a href="/api/work?a=ytConnect">Connect YouTube</a></p>
+<div id="yt-body" hidden>
+<div class="grid" id="yt-stats" style="margin:12px 0"></div>
+<div class="card" style="margin-bottom:16px"><h3>Last 28 days</h3><div id="yt-daily" class="muted"></div></div>
+<div class="tabs"><button data-yt="videos" aria-pressed="true">Videos</button><button data-yt="comments" aria-pressed="false">Comments</button><button data-yt="upload" aria-pressed="false">Upload</button></div>
+<div class="panel" id="yt-videos"></div>
+<div class="panel" id="yt-comments" hidden></div>
+<form class="card" id="yt-form" hidden style="display:grid;gap:10px;max-width:720px">
+<input type="file" id="yt-file" accept="video/*" required>
+<input type="text" id="yt-title" maxlength="100" placeholder="Title" required>
+<textarea id="yt-desc" rows="4" maxlength="5000" placeholder="Description"></textarea>
+<div class="row"><label>Visibility <select id="yt-privacy" style="width:auto"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
+<label class="row" style="gap:6px"><input type="checkbox" id="yt-kids"> Made for kids</label></div>
+<div><button class="btn" id="yt-send">Upload to YouTube</button> <span id="yt-progress" class="muted"></span></div>
+<p class="muted" style="font-size:13px">By uploading you confirm the video follows YouTube's Terms of Service and Community Guidelines and that you own the rights to it.</p>
+</form>
+</div>
+</section>
+
 <section data-panel="settings" hidden>
 <h2 style="margin:0 0 12px">Settings</h2>
 <div class="card" style="max-width:720px;margin-bottom:16px">
@@ -122,6 +145,11 @@ Sign in with Google</a>
 <p id="set-account"></p>
 <p id="set-scopes" style="margin-top:8px"></p>
 <div class="row" style="margin-top:12px"><a class="btn ghost small" href="/api/work?a=login&amp;consent=1">Review Google access</a><button class="btn ghost small" id="logout">Sign out</button></div>
+</div>
+<div class="card" style="max-width:720px;margin-bottom:16px">
+<h3>YouTube</h3>
+<p id="set-yt"></p>
+<div class="row" style="margin-top:12px"><a class="btn ghost small" id="yt-connect" href="/api/work?a=ytConnect">Connect YouTube</a><button class="btn ghost small" id="yt-disconnect" hidden>Disconnect YouTube</button></div>
 </div>
 <div class="card" style="max-width:720px">
 <h3>Disconnect and delete my data</h3>
@@ -132,6 +160,6 @@ Sign in with Google</a>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/work/app.js?v=202612131130"></script>
+<script src="/work/app.js?v=202612131330"></script>
 </body>
 </html>

@@ -49,7 +49,7 @@
      const needScope = (ok) => { $('#need-scope').hidden = ok; return ok; };
 
      // ---------- views ----------
-     const loaders = { assistant: renderChat, tasks: loadTasks, projects: () => (state.project ? openProject(state.project) : loadProjects()), calendar: loadEvents, settings: renderSettings };
+     const loaders = { assistant: renderChat, tasks: loadTasks, projects: () => (state.project ? openProject(state.project) : loadProjects()), calendar: loadEvents, youtube: loadYoutube, settings: renderSettings };
      function go(view) {
           state.view = view;
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
@@ -174,10 +174,73 @@ ${owner ? `<form class="card row" id="member-form" style="margin-top:12px">
           }).join('') : '<p class="muted" style="padding:14px">Nothing on the Aurora calendar in the next 60 days.</p>';
      }
 
+     // ---------- YouTube ----------
+     const num = (n) => Number(n || 0).toLocaleString('en-US');
+     async function loadYoutube() {
+          const yt = state.me.youtube;
+          $('#yt-need').hidden = !!yt;
+          $('#yt-body').hidden = !yt;
+          $('#yt-who').textContent = yt ? yt.title : '';
+          if (!yt) return;
+          const o = await api('ytOverview');
+          const c = o.channel;
+          const d = Array.isArray(o.daily) ? o.daily : [];
+          const sum = (k) => d.reduce((a, r) => a + (r[k] || 0), 0);
+          $('#yt-stats').innerHTML = [['Subscribers', c.hidden ? 'Hidden' : num(c.subscribers)], ['Total views', num(c.views)], ['Videos', num(c.videos)], ['Views, 28 days', num(sum('views'))], ['Watch time, 28 days', `${num(Math.round(sum('minutes') / 60))} h`], ['New subscribers, 28 days', num(sum('gained') - sum('lost'))]].map(([k, v]) => `<div class="card"><p>${k}</p><div class="kpi">${v}</div></div>`).join('');
+          const max = Math.max(1, ...d.map((r) => r.views));
+          $('#yt-daily').innerHTML = Array.isArray(o.daily) ? (d.length ? `<div style="display:flex;align-items:flex-end;gap:3px;height:120px">${d.map((r) => `<div title="${esc(r.date)}: ${num(r.views)} views" style="flex:1;background:var(--brand-2);border-radius:3px 3px 0 0;height:${Math.max(2, (r.views / max) * 100)}%"></div>`).join('')}</div><div class="row muted" style="justify-content:space-between;font-size:12px"><span>${esc(d[0].date)}</span><span>${esc(d.at(-1).date)}</span></div>` : 'No data yet.') : esc(o.daily.error);
+          return ytTab(state.ytTab || 'videos');
+     }
+     async function ytTab(tab) {
+          state.ytTab = tab;
+          $$('[data-yt]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.yt === tab)));
+          $('#yt-videos').hidden = tab !== 'videos';
+          $('#yt-comments').hidden = tab !== 'comments';
+          $('#yt-form').hidden = tab !== 'upload';
+          if (tab === 'videos') {
+               $('#yt-videos').innerHTML = '<p class="muted" style="padding:14px">Loading…</p>';
+               const r = await api('ytVideos');
+               $('#yt-videos').innerHTML = r.videos.length ? r.videos.map((v) => `<div class="post"><img src="${esc(v.thumb)}" alt=""><div><a href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener"><b>${esc(v.title)}</b></a> <span class="badge">${esc(v.privacy)}</span><div class="muted" style="font-size:14px">${new Date(v.published).toLocaleDateString('en-GB')} · ${num(v.views)} views · ${num(v.likes)} likes · ${num(v.comments)} comments</div><button class="btn ghost small" style="margin-top:8px" data-yt-video="${esc(v.id)}">Comments</button></div></div>`).join('') : '<p class="muted" style="padding:14px">No videos yet.</p>';
+          }
+          if (tab === 'comments') {
+               $('#yt-comments').innerHTML = '<p class="muted" style="padding:14px">Loading…</p>';
+               const r = await api('ytComments', { params: state.ytVideo ? { video: state.ytVideo } : {} });
+               const one = (c) => `<div class="comment"><b>${esc(c.author)}</b> <span class="muted" style="font-size:12px">${new Date(c.at).toLocaleString('en-GB')}</span><div style="white-space:pre-wrap">${esc(c.text)}</div></div>`;
+               $('#yt-comments').innerHTML = (state.ytVideo ? `<p style="padding:10px 14px 0"><a href="#" data-yt-all>← All comments</a></p>` : '') + (r.threads.length ? r.threads.map((t) => `<div style="padding:12px 14px;border-bottom:1px solid var(--line)">${one(t.top)}${t.replies.map(one).join('')}<a class="muted" style="font-size:13px" href="https://www.youtube.com/watch?v=${esc(t.video)}&lc=${esc(t.id)}" target="_blank" rel="noopener">Open on YouTube</a>${t.canReply ? `<form class="row yt-reply" data-parent="${esc(t.top.id)}" style="margin-top:6px"><input type="text" name="text" placeholder="Reply as your channel" required style="flex:1"><button class="btn small">Reply</button></form>` : ''}</div>`).join('') : '<p class="muted" style="padding:14px">No comments.</p>');
+          }
+     }
+     async function uploadYoutube() {
+          const file = $('#yt-file').files[0];
+          if (!file) throw new Error('Choose a video file');
+          $('#yt-send').disabled = true;
+          try {
+               const { url } = await post('ytUpload', { title: $('#yt-title').value, description: $('#yt-desc').value, privacy: $('#yt-privacy').value, kids: $('#yt-kids').checked, size: file.size, type: file.type || 'video/mp4' });
+               const video = await new Promise((resolve, reject) => {
+                    const x = new XMLHttpRequest();
+                    x.open('PUT', url);
+                    x.setRequestHeader('Content-Type', file.type || 'video/mp4');
+                    x.upload.onprogress = (e) => { $('#yt-progress').textContent = `${Math.round((e.loaded / e.total) * 100)}%`; };
+                    x.onload = () => (x.status < 300 ? resolve(JSON.parse(x.responseText)) : reject(new Error(`Upload failed (${x.status})`)));
+                    x.onerror = () => reject(new Error('Upload failed'));
+                    x.send(file);
+               });
+               $('#yt-form').reset();
+               $('#yt-progress').textContent = '';
+               toast('Uploaded. YouTube is processing the video.');
+               state.ytTab = 'videos';
+               return video;
+          } finally {
+               $('#yt-send').disabled = false;
+          }
+     }
+
      // ---------- settings ----------
      function renderSettings() {
           const m = state.me;
           $('#set-account').innerHTML = `${m.picture ? `<img src="${esc(m.picture)}" alt="" width="32" height="32" style="border-radius:50%;vertical-align:middle;margin-right:8px" referrerpolicy="no-referrer">` : ''}<b>${esc(m.name)}</b> · ${esc(m.email)} · time zone ${esc(m.tz)}`;
+          $('#set-yt').innerHTML = m.youtube ? `Connected: <b>${esc(m.youtube.title)}</b>` : 'Not connected. Aurora reads your channel, videos and YouTube Analytics, replies to comments and uploads the videos you choose, only when you use these screens.';
+          $('#yt-connect').textContent = m.youtube ? 'Reconnect YouTube' : 'Connect YouTube';
+          $('#yt-disconnect').hidden = !m.youtube;
           $('#set-scopes').innerHTML = `Google Tasks: <span class="badge ${m.tasks ? 'ok' : 'warn'}">${m.tasks ? 'Allowed' : 'Not allowed'}</span> · Google Calendar: <span class="badge ${m.calendar ? 'ok' : 'warn'}">${m.calendar ? 'Allowed' : 'Not allowed'}</span>`;
      }
 
@@ -231,6 +294,14 @@ ${owner ? `<form class="card row" id="member-form" style="margin-top:12px">
                state.project = null;
                return loadProjects();
           }
+          if (t.dataset.yt) return ytTab(t.dataset.yt);
+          if (t.dataset.ytVideo) { state.ytVideo = t.dataset.ytVideo; return ytTab('comments'); }
+          if (t.hasAttribute('data-yt-all')) { event.preventDefault(); state.ytVideo = null; return ytTab('comments'); }
+          if (t.id === 'yt-disconnect' && confirm('Disconnect your YouTube channel from Aurora?')) {
+               await post('ytDisconnect');
+               state.me.youtube = null;
+               return renderSettings();
+          }
           if (t.id === 'logout') {
                await post('logout');
                sessionStorage.removeItem('aw-chat');
@@ -267,6 +338,17 @@ ${owner ? `<form class="card row" id="member-form" style="margin-top:12px">
      document.addEventListener('submit', guard(async (event) => {
           const form = event.target;
           if (form.id === 'ai-form') return sendChat(event);
+          if (form.classList.contains('yt-reply')) {
+               event.preventDefault();
+               await post('ytReply', { parent: form.dataset.parent, text: form.elements.text.value });
+               toast('Reply posted');
+               return ytTab('comments');
+          }
+          if (form.id === 'yt-form') {
+               event.preventDefault();
+               await uploadYoutube();
+               return ytTab('videos');
+          }
           event.preventDefault();
           const pid = $('#proj-detail').dataset.id;
           const data = Object.fromEntries(new FormData(form));
@@ -305,9 +387,10 @@ ${owner ? `<form class="card row" id="member-form" style="margin-top:12px">
      // ---------- start ----------
      (async () => {
           const q = new URLSearchParams(location.search);
+          const yNote = { connected: ['YouTube connected'], partial: ['Some YouTube access was not allowed; a few features may not work.', true], cancelled: ['YouTube connection cancelled', true], nochannel: ['This Google account has no YouTube channel. Create one on YouTube first.', true], error: ['YouTube connection failed. Please try again.', true] }[q.get('youtube')];
           const note = { connected: ['Signed in with Google'], partial: ['Some Google access was not allowed. Tasks or Calendar may not work until you allow it in Settings.', true], cancelled: ['Sign in was cancelled', true], error: ['Google sign-in failed. Please try again.', true] }[q.get('google')];
           if (q.get('deleted')) toast('Your Aurora Work data was deleted');
-          if (q.has('google') || q.has('deleted')) history.replaceState(null, '', '/work' + location.hash);
+          if (q.has('google') || q.has('deleted') || q.has('youtube')) history.replaceState(null, '', '/work' + location.hash);
           try {
                state.me = await api('me', { params: { tz } });
           } catch {
@@ -319,8 +402,9 @@ ${owner ? `<form class="card row" id="member-form" style="margin-top:12px">
           }
           show(true);
           if (note) toast(...note);
+          if (yNote) toast(...yNote);
           const hash = location.hash.match(/project=([\w-]+)/);
           if (hash) state.project = hash[1];
-          go(hash ? 'projects' : 'assistant');
+          go(hash ? 'projects' : location.hash === '#youtube' ? 'youtube' : 'assistant');
      })();
 })();

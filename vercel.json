@@ -85,6 +85,10 @@
     {
       "source": "/api/google-callback",
       "destination": "/api/work?a=callback"
+    },
+    {
+      "source": "/api/youtube-callback",
+      "destination": "/api/work?a=ytCallback"
     }
   ]
 }

@@ -79,11 +79,11 @@ const normEmail = (v) => clean(v, 200).toLowerCase();
 const has = (user, scope) => (user.scopes || []).includes(scope);
 
 // ---------- Google ----------
-async function token(params) {
+async function token(params, creds = { client_id: CLIENT_ID, client_secret: CLIENT_SECRET }) {
     const r = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...params }),
+        body: new URLSearchParams({ ...creds, ...params }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw fail(r.status === 400 ? 401 : 424, j.error === 'invalid_grant' ? 'Your Google connection expired. Please sign in with Google again.' : 'Google sign-in failed');
@@ -454,6 +454,137 @@ async function chat(user, body) {
     return { reply: 'I stopped after several steps. Please check the result and tell me what to do next.', actions: done };
 }
 
+
+// ---------- YouTube (separate Google Cloud project "Aurora Creator", connected from Settings) ----------
+const YT_CREDS = { client_id: process.env.AURORA_YT_CLIENT_ID, client_secret: process.env.AURORA_YT_CLIENT_SECRET };
+const YT_REDIRECT = 'https://www.aurofa.com/api/youtube-callback';
+const YT_SCOPES = ['https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/youtube.force-ssl', 'https://www.googleapis.com/auth/youtube.upload'];
+const YT = 'https://www.googleapis.com/youtube/v3';
+function mustYt(user) {
+    if (!user.yt?.refresh) throw fail(409, 'Connect your YouTube channel in Settings first.');
+    return user.yt;
+}
+async function ytToken(user) {
+    const yt = mustYt(user);
+    if (yt.access && yt.exp > Date.now() + 60e3) return yt.access;
+    const t = await token({ grant_type: 'refresh_token', refresh_token: yt.refresh }, YT_CREDS);
+    yt.access = t.access_token;
+    yt.exp = Date.now() + (t.expires_in || 3600) * 1000;
+    await saveUser(user);
+    return yt.access;
+}
+async function youtube(user, url, { method = 'GET', body, query } = {}) {
+    const u = new URL(url);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== '') u.searchParams.set(k, v);
+    const r = await fetch(u, { method, headers: { Authorization: `Bearer ${await ytToken(user)}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 204) return {};
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+        const reason = j.error?.errors?.[0]?.reason;
+        throw fail(r.status === 403 || r.status === 404 ? r.status : 424, reason === 'quotaExceeded' ? 'YouTube daily quota reached. Please try again tomorrow.' : j.error?.message || `YouTube error ${r.status}`);
+    }
+    return j;
+}
+const ytState = (uid) => { const exp = Date.now() + 600e3; return `${uid}.${exp}.${mac(`yt.${uid}.${exp}`)}`; };
+function ytStateUid(state) {
+    const [uid, exp, sig] = String(state || '').split('.');
+    return uid && exp && sig && Number(exp) > Date.now() && same(sig, mac(`yt.${uid}.${exp}`)) ? uid : null;
+}
+const ytVideo = (v) => ({ id: v.id, title: v.snippet?.title, published: v.snippet?.publishedAt, thumb: v.snippet?.thumbnails?.medium?.url, privacy: v.status?.privacyStatus, duration: v.contentDetails?.duration, views: +v.statistics?.viewCount || 0, likes: +v.statistics?.likeCount || 0, comments: +v.statistics?.commentCount || 0 });
+const ytActions = {
+    ytConnect(req, res, user) {
+        if (!YT_CREDS.client_id) throw fail(500, 'YouTube is not set up');
+        const params = new URLSearchParams({ client_id: YT_CREDS.client_id, redirect_uri: YT_REDIRECT, response_type: 'code', scope: YT_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', login_hint: user.email, state: ytState(user.id) });
+        res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params}`);
+    },
+    async ytCallback(req, res) {
+        const uid = ytStateUid(req.query.state);
+        const back = (q) => res.redirect(302, `/work?youtube=${q}#youtube`);
+        if (!uid || uid !== sessionUid(req)) return back('error');
+        if (req.query.error || !req.query.code) return back('cancelled');
+        const user = await loadUser(uid);
+        if (!user) return back('error');
+        const t = await token({ grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: YT_REDIRECT }, YT_CREDS);
+        user.yt = { refresh: t.refresh_token || user.yt?.refresh, access: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000, scopes: String(t.scope || '').split(' ') };
+        const ch = await youtube(user, `${YT}/channels`, { query: { part: 'snippet', mine: 'true' } });
+        const c = ch.items?.[0];
+        if (!c) {
+            await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
+            delete user.yt;
+            await saveUser(user);
+            return back('nochannel');
+        }
+        user.yt.channel = { id: c.id, title: c.snippet?.title, thumb: c.snippet?.thumbnails?.default?.url };
+        await saveUser(user);
+        return back(YT_SCOPES.every((s) => user.yt.scopes.includes(s)) ? 'connected' : 'partial');
+    },
+    async ytDisconnect(req, res, user) {
+        if (user.yt?.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
+        delete user.yt;
+        await saveUser(user);
+        return { ok: true };
+    },
+    async ytOverview(req, res, user) {
+        const yt = mustYt(user);
+        const ch = await youtube(user, `${YT}/channels`, { query: { part: 'snippet,statistics', id: yt.channel.id } });
+        const c = ch.items?.[0] || {};
+        const day = (n) => new Date(Date.now() - n * 86400e3).toISOString().slice(0, 10);
+        let daily = [];
+        try {
+            const a = await youtube(user, 'https://youtubeanalytics.googleapis.com/v2/reports', { query: { ids: 'channel==MINE', startDate: day(28), endDate: day(1), metrics: 'views,estimatedMinutesWatched,subscribersGained,subscribersLost,likes,comments', dimensions: 'day', sort: 'day' } });
+            daily = (a.rows || []).map(([date, views, minutes, gained, lost, likes, comments]) => ({ date, views, minutes, gained, lost, likes, comments }));
+        } catch (e) {
+            daily = { error: e.message };
+        }
+        return { channel: { id: c.id, title: c.snippet?.title, handle: c.snippet?.customUrl, thumb: c.snippet?.thumbnails?.default?.url, subscribers: +c.statistics?.subscriberCount || 0, hidden: !!c.statistics?.hiddenSubscriberCount, views: +c.statistics?.viewCount || 0, videos: +c.statistics?.videoCount || 0 }, daily };
+    },
+    async ytVideos(req, res, user) {
+        const yt = mustYt(user);
+        const ch = await youtube(user, `${YT}/channels`, { query: { part: 'contentDetails', id: yt.channel.id } });
+        const uploads = ch.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+        if (!uploads) return { videos: [] };
+        const list = await youtube(user, `${YT}/playlistItems`, { query: { part: 'contentDetails', playlistId: uploads, maxResults: 25, pageToken: clean(req.query.page, 200) } });
+        const ids = (list.items || []).map((i) => i.contentDetails.videoId).join(',');
+        const v = ids ? await youtube(user, `${YT}/videos`, { query: { part: 'snippet,statistics,status,contentDetails', id: ids } }) : { items: [] };
+        return { videos: (v.items || []).map(ytVideo), next: list.nextPageToken || null };
+    },
+    async ytComments(req, res, user) {
+        const yt = mustYt(user);
+        const r = await youtube(user, `${YT}/commentThreads`, { query: { part: 'snippet,replies', allThreadsRelatedToChannelId: req.query.video ? undefined : yt.channel.id, videoId: clean(req.query.video, 40) || undefined, maxResults: 30, order: 'time', pageToken: clean(req.query.page, 200) } });
+        const c = (s) => ({ id: s.id, author: s.snippet.authorDisplayName, avatar: s.snippet.authorProfileImageUrl, text: s.snippet.textOriginal ?? s.snippet.textDisplay, at: s.snippet.publishedAt, likes: s.snippet.likeCount, mine: s.snippet.authorChannelId?.value === yt.channel.id });
+        return { threads: (r.items || []).map((t) => ({ id: t.id, video: t.snippet.videoId, top: c({ id: t.snippet.topLevelComment.id, snippet: t.snippet.topLevelComment.snippet }), replies: (t.replies?.comments || []).map((x) => c(x)).reverse(), canReply: t.snippet.canReply })), next: r.nextPageToken || null };
+    },
+    async ytReply(req, res, user) {
+        mustYt(user);
+        const parentId = clean(req.body?.parent, 100);
+        const text = clean(req.body?.text, 10000);
+        if (!parentId || !text) throw fail(400, 'Write a reply');
+        const r = await youtube(user, `${YT}/comments`, { method: 'POST', query: { part: 'snippet' }, body: { snippet: { parentId, textOriginal: text } } });
+        return { id: r.id };
+    },
+    // Start a resumable upload; the browser sends the file straight to Google with the returned session URL.
+    async ytUpload(req, res, user) {
+        mustYt(user);
+        const b = req.body || {};
+        const title = clean(b.title, 100);
+        const size = Number(b.size);
+        const type = clean(b.type, 60);
+        if (!title) throw fail(400, 'Write a title');
+        if (!/^video\//.test(type) || !(size > 0)) throw fail(400, 'Choose a video file');
+        const privacy = ['private', 'unlisted', 'public'].includes(b.privacy) ? b.privacy : 'private';
+        const r = await fetch(`https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers=${b.notify ? 'true' : 'false'}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${await ytToken(user)}`, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(size), Origin: 'https://www.aurofa.com' },
+            body: JSON.stringify({ snippet: { title, description: clean(b.description, 5000), categoryId: '22' }, status: { privacyStatus: privacy, selfDeclaredMadeForKids: !!b.kids } }),
+        });
+        if (!r.ok) {
+            const j = await r.json().catch(() => ({}));
+            throw fail(r.status === 403 ? 403 : 424, j.error?.message || 'YouTube did not accept the upload');
+        }
+        return { url: r.headers.get('location') };
+    },
+};
+
 // ---------- actions ----------
 const actions = {
     // Start Google sign-in. ?consent=1 forces the consent screen (to get a refresh token or a scope the person unticked).
@@ -499,7 +630,7 @@ const actions = {
             user.tz = String(req.query.tz);
             await saveUser(user);
         }
-        return { id: user.id, email: user.email, name: user.name, picture: user.picture, tz: user.tz || 'Asia/Jakarta', tasks: has(user, TASKS_SCOPE), calendar: has(user, CAL_SCOPE), ai: !!OPENAI_KEY };
+        return { id: user.id, email: user.email, name: user.name, picture: user.picture, tz: user.tz || 'Asia/Jakarta', tasks: has(user, TASKS_SCOPE), calendar: has(user, CAL_SCOPE), ai: !!OPENAI_KEY, youtube: user.yt?.channel ? { title: user.yt.channel.title, thumb: user.yt.channel.thumb } : null };
     },
     tasks: (req, res, user) => listTasks(user),
     createTask: (req, res, user) => createTask(user, req.body || {}),
@@ -568,6 +699,7 @@ const actions = {
     updateItem: (req, res, user) => updateItem(user, req.body?.id, clean(req.body?.item, 80), req.body || {}),
     deleteItem: (req, res, user) => deleteItem(user, req.body?.id, clean(req.body?.item, 80)),
     chat: (req, res, user) => chat(user, req.body || {}),
+    ...ytActions,
     // Remove everything Aurora Work keeps about the person and revoke its Google access.
     async deleteAccount(req, res, user) {
         const ids = (await kv.smembers(indexKey(user.email))) || [];
@@ -584,6 +716,7 @@ const actions = {
                 await saveProject(p);
             }
         }
+        if (user.yt?.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
         if (user.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.refresh)}`, { method: 'POST' }).catch(() => {});
         await kv.del(userKey(user.id), emailKey(user.email), indexKey(user.email));
         setCookies(res, sessionCookie(null));
@@ -597,10 +730,10 @@ export default async function handler(req, res) {
     const action = actions[name];
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!SECRET) return res.status(500).json({ error: 'Session secret is not set' });
-    const reads = ['login', 'callback', 'me', 'tasks', 'events', 'projects', 'project'];
+    const reads = ['login', 'callback', 'me', 'tasks', 'events', 'projects', 'project', 'ytConnect', 'ytCallback', 'ytOverview', 'ytVideos', 'ytComments'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     try {
-        if (name === 'login' || name === 'callback' || name === 'logout') {
+        if (name === 'login' || name === 'callback' || name === 'logout' || name === 'ytCallback') {
             const out = await action(req, res);
             return res.writableEnded ? undefined : res.json(out);
         }
@@ -611,6 +744,7 @@ export default async function handler(req, res) {
         return res.writableEnded ? undefined : res.json(out);
     } catch (error) {
         if (name === 'callback') return res.redirect(302, '/work?google=error');
+        if (name === 'ytCallback') return res.redirect(302, '/work?youtube=error#youtube');
         return res.status(error.status && error.status < 600 ? error.status : 500).json({ error: error.message || 'Something went wrong' });
     }
 }
