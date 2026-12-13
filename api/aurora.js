@@ -166,7 +166,7 @@ const actions = {
         const token = exchanged.access_token || shortToken;
         const me = await graph('me', token, { params: { fields: 'id,name' } });
         const old = (await loadUser(me.id)) || {};
-        const user = { id: me.id, name: me.name, token, pages: await fetchPages(token), selected: old.selected || null, connectedAt: new Date().toISOString() };
+        const user = { id: me.id, name: me.name, token, pages: await fetchPages(token), selected: old.selected || null, threads: old.threads, threadsByPage: old.threadsByPage, connectedAt: new Date().toISOString() };
         if (!currentPage(user)) user.selected = null;
         await saveUser(me.id, user);
         setSession(res, me.id);
