@@ -88,9 +88,19 @@ async function threadsGraph(path, token, { method = 'GET', params = {} } = {}) {
 
 // The Threads profile connected by this user, unless Meta told us (uninstall / deletion callback) it was removed.
 // The token lives (encrypted) under aurora:threads:{threads-user-id}, so the deletion callback can remove it.
+// One Threads profile per Page (user.threadsByPage); user.threads is the older single connection, kept for its Page.
+function threadsProfile(user) {
+    const byPage = user.threadsByPage || {};
+    if (user.selected && byPage[user.selected]) return byPage[user.selected];
+    // The older single connection belongs to the Page whose Instagram has the same username (Threads uses it).
+    const page = (user.pages || []).find((p) => p.id === user.selected);
+    if (user.threads && page?.ig?.username === user.threads.username) return user.threads;
+    return null;
+}
 async function threadsOf(user) {
-    if (!user.threads) return null;
-    const stored = await kv.get(`aurora:threads:${user.threads.id}`);
+    const profile = threadsProfile(user);
+    if (!profile) return null;
+    const stored = await kv.get(`aurora:threads:${profile.id}`);
     const t = stored?.data ? unseal(stored.data) : null;
     // Long-lived tokens last 60 days; refresh them when fewer than 7 days are left.
     if (t && t.expires - Date.now() < 7 * 86400e3) {
@@ -509,13 +519,16 @@ const actions = {
         if (!user) return back('threads=error');
         const profile = { id: me.id, username: me.username, picture: me.threads_profile_picture_url || null };
         await kv.set(`aurora:threads:${me.id}`, { uid, data: seal({ ...profile, token, expires: Date.now() + (long.expires_in || 3600) * 1000 }) });
-        user.threads = profile;
+        user.threadsByPage = { ...(user.threadsByPage || {}), ...(user.selected ? { [user.selected]: profile } : {}) };
+        if (!user.selected) user.threads = profile;
         await saveUser(uid, user);
         return back('threads=connected');
     },
     async threadsDisconnect(req, res, uid, user) {
-        if (user.threads) await kv.del(`aurora:threads:${user.threads.id}`);
-        delete user.threads;
+        const profile = threadsProfile(user);
+        if (profile) await kv.del(`aurora:threads:${profile.id}`);
+        if (user.threadsByPage && user.selected) delete user.threadsByPage[user.selected];
+        if (profile && user.threads?.id === profile.id) delete user.threads;
         await saveUser(uid, user);
         return publicUser(user);
     },
@@ -605,7 +618,7 @@ const actions = {
         for (const page of user.pages || []) {
             await kv.del(`aurora:page:${page.id}`, `aurora:events:${page.id}`, hiddenKey(page), ...(page.ig ? [`aurora:ig:${page.ig.id}`] : []));
         }
-        if (user.threads) await kv.del(`aurora:threads:${user.threads.id}`);
+        for (const t of [user.threads, ...Object.values(user.threadsByPage || {})].filter(Boolean)) await kv.del(`aurora:threads:${t.id}`);
         await kv.del(userKey(uid));
         setSession(res, null);
         return { ok: true };
@@ -681,7 +694,7 @@ function publicUser(user) {
     return {
         id: user.id, name: user.name, selected: user.selected,
         pages: (user.pages || []).map(({ token, ...rest }) => rest),
-        threads: user.threads ? { id: user.threads.id, username: user.threads.username, picture: user.threads.picture } : null,
+        threads: (() => { const t = threadsProfile(user); return t ? { id: t.id, username: t.username, picture: t.picture } : null; })(),
     };
 }
 
