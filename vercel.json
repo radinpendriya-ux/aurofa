@@ -81,6 +81,10 @@
     {
       "source": "/api/tiktok-callback",
       "destination": "/api/aurora?a=tiktokCallback"
+    },
+    {
+      "source": "/api/google-callback",
+      "destination": "/api/work?a=callback"
     }
   ]
 }

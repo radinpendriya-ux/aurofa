@@ -1,0 +1,616 @@
+// Aurora Work: projects, tasks and a calendar for any Google account, with an AI assistant (OpenAI) that can act on them.
+// One serverless function, routed by ?a=. People sign in with Google; Aurora keeps its own task list ("Aurora - Tasks")
+// in Google Tasks and its own calendar ("Aurora") in Google Calendar, and never reads the person's other lists or
+// calendars. Projects live in Vercel KV; Google tokens are sealed (AES-256-GCM) in KV, the browser holds a signed cookie.
+import { kv } from '@vercel/kv';
+import crypto from 'node:crypto';
+
+const CLIENT_ID = process.env.AURORA_GOOGLE_CLIENT_ID;
+const CLIENT_SECRET = process.env.AURORA_GOOGLE_CLIENT_SECRET;
+const SECRET = process.env.AURORA_SESSION_SECRET || process.env.AURORA_APP_SECRET;
+const OPENAI_KEY = process.env.AURORA_OPENAI_API_KEY;
+const OPENAI_MODEL = process.env.AURORA_OPENAI_MODEL || 'gpt-4.1-mini';
+const REDIRECT = 'https://www.aurofa.com/api/google-callback';
+const TASKS_SCOPE = 'https://www.googleapis.com/auth/tasks';
+const CAL_SCOPE = 'https://www.googleapis.com/auth/calendar.app.created';
+const SCOPES = ['openid', 'email', 'profile', TASKS_SCOPE, CAL_SCOPE].join(' ');
+const LIST_NAME = 'Aurora - Tasks';
+const CAL_NAME = 'Aurora';
+const COOKIE = 'aurora_work';
+const DAYS = 30;
+const CHAT_PER_DAY = Number(process.env.AURORA_WORK_CHAT_PER_DAY || 100);
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+// ---------- crypto + session ----------
+const key = () => crypto.createHash('sha256').update('work:' + String(SECRET)).digest();
+function seal(value) {
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', key(), iv);
+    const data = Buffer.concat([c.update(JSON.stringify(value), 'utf8'), c.final()]);
+    return Buffer.concat([iv, c.getAuthTag(), data]).toString('base64');
+}
+function unseal(text) {
+    try {
+        const raw = Buffer.from(text, 'base64');
+        const d = crypto.createDecipheriv('aes-256-gcm', key(), raw.subarray(0, 12));
+        d.setAuthTag(raw.subarray(12, 28));
+        return JSON.parse(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8'));
+    } catch {
+        return null;
+    }
+}
+const mac = (body) => crypto.createHmac('sha256', key()).update(body).digest('hex');
+const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+function readCookie(req, name) {
+    const c = (req.headers.cookie || '').split(/;\s*/).find((v) => v.startsWith(name + '='));
+    return c ? decodeURIComponent(c.slice(name.length + 1)) : '';
+}
+function sessionUid(req) {
+    const [uid, exp, sig] = readCookie(req, COOKIE).split('.');
+    if (!uid || !exp || !sig || Number(exp) < Date.now()) return null;
+    return same(sig, mac(`${uid}.${exp}`)) ? uid : null;
+}
+function setCookies(res, ...cookies) {
+    res.setHeader('Set-Cookie', cookies);
+}
+const sessionCookie = (uid) => {
+    if (!uid) return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+    const exp = Date.now() + DAYS * 86400e3;
+    return `${COOKIE}=${encodeURIComponent(`${uid}.${exp}.${mac(`${uid}.${exp}`)}`)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${DAYS * 86400}`;
+};
+
+// ---------- storage ----------
+const userKey = (uid) => `work:user:${uid}`;
+const emailKey = (email) => `work:email:${email}`;
+const projectKey = (id) => `work:project:${id}`;
+const indexKey = (email) => `work:projects:${email}`;
+const linkKey = (taskId) => `work:gtask:${taskId}`;
+async function loadUser(uid) {
+    const v = await kv.get(userKey(uid));
+    return v ? unseal(v) : null;
+}
+const saveUser = (user) => kv.set(userKey(user.id), seal(user));
+const loadProject = (id) => kv.get(projectKey(id));
+const saveProject = (p) => kv.set(projectKey(p.id), { ...p, updatedAt: new Date().toISOString() });
+const newId = () => crypto.randomUUID();
+const clean = (v, max = 500) => String(v ?? '').trim().slice(0, max);
+const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const normEmail = (v) => clean(v, 200).toLowerCase();
+const has = (user, scope) => (user.scopes || []).includes(scope);
+
+// ---------- Google ----------
+async function token(params) {
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...params }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw fail(r.status === 400 ? 401 : 502, j.error === 'invalid_grant' ? 'Your Google connection expired. Please sign in with Google again.' : 'Google sign-in failed');
+    return j;
+}
+async function accessToken(user) {
+    if (user.access && user.exp > Date.now() + 60e3) return user.access;
+    if (!user.refresh) throw fail(401, 'Please sign in with Google again');
+    const t = await token({ grant_type: 'refresh_token', refresh_token: user.refresh });
+    user.access = t.access_token;
+    user.exp = Date.now() + (t.expires_in || 3600) * 1000;
+    await saveUser(user);
+    return user.access;
+}
+async function google(user, url, { method = 'GET', body, query } = {}) {
+    const u = new URL(url);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined) u.searchParams.set(k, v);
+    const r = await fetch(u, {
+        method,
+        headers: { Authorization: `Bearer ${await accessToken(user)}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status === 204) return {};
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(fail(r.status === 404 ? 404 : r.status === 403 ? 403 : 502, j.error?.message || `Google error ${r.status}`), { google: true });
+    return j;
+}
+const TASKS = 'https://tasks.googleapis.com/tasks/v1';
+const CAL = 'https://www.googleapis.com/calendar/v3';
+
+function needTasks(user) {
+    if (!has(user, TASKS_SCOPE)) throw fail(403, 'Allow Google Tasks access in Settings to use tasks.');
+}
+function needCalendar(user) {
+    if (!has(user, CAL_SCOPE)) throw fail(403, 'Allow Google Calendar access in Settings to use the calendar.');
+}
+// Aurora's own task list; recreated if the person deleted it in Google Tasks.
+async function listId(user, fresh = false) {
+    needTasks(user);
+    if (user.listId && !fresh) return user.listId;
+    const lists = await google(user, `${TASKS}/users/@me/lists`, { query: { maxResults: 100 } });
+    const found = (lists.items || []).find((l) => l.title === LIST_NAME);
+    user.listId = found ? found.id : (await google(user, `${TASKS}/users/@me/lists`, { method: 'POST', body: { title: LIST_NAME } })).id;
+    await saveUser(user);
+    return user.listId;
+}
+async function onList(user, fn) {
+    try {
+        return await fn(await listId(user));
+    } catch (e) {
+        if (e.google && e.status === 404) return fn(await listId(user, true));
+        throw e;
+    }
+}
+async function calendarId(user, fresh = false) {
+    needCalendar(user);
+    if (user.calId && !fresh) return user.calId;
+    user.calId = (await google(user, `${CAL}/calendars`, { method: 'POST', body: { summary: CAL_NAME, description: 'Created by Aurora Work (www.aurofa.com/work)', timeZone: user.tz || 'Asia/Jakarta' } })).id;
+    await saveUser(user);
+    return user.calId;
+}
+async function onCalendar(user, fn) {
+    try {
+        return await fn(await calendarId(user));
+    } catch (e) {
+        if (e.google && e.status === 404) return fn(await calendarId(user, true));
+        throw e;
+    }
+}
+const due = (d) => (isDate(d) ? `${d}T00:00:00.000Z` : undefined);
+const shortTask = (t) => ({ id: t.id, title: t.title || '', notes: t.notes || '', due: t.due ? t.due.slice(0, 10) : null, done: t.status === 'completed', updated: t.updated });
+
+// ---------- tasks (the person's "Aurora - Tasks" list) ----------
+async function listTasks(user) {
+    const items = await onList(user, (id) => google(user, `${TASKS}/lists/${id}/tasks`, { query: { showCompleted: 'true', showHidden: 'true', maxResults: 100 } }));
+    const tasks = (items.items || []).filter((t) => t.title).map(shortTask);
+    // Tasks that mirror a project action item: show the project and pull a completion done in Google back into it.
+    const links = tasks.length ? await kv.mget(...tasks.map((t) => linkKey(t.id))) : [];
+    for (let i = 0; i < tasks.length; i++) {
+        const link = links[i];
+        if (!link) continue;
+        tasks[i].project = { id: link.pid, item: link.item, name: link.name };
+        if (tasks[i].done) await markItemFromGoogle(link, user);
+    }
+    return tasks.sort((a, b) => a.done - b.done || String(a.due || '9').localeCompare(String(b.due || '9')));
+}
+async function createTask(user, { title, notes, due: d }) {
+    title = clean(title, 300);
+    if (!title) throw fail(400, 'Write a task title');
+    const t = await onList(user, (id) => google(user, `${TASKS}/lists/${id}/tasks`, { method: 'POST', body: { title, notes: clean(notes, 4000) || undefined, due: due(d) } }));
+    return shortTask(t);
+}
+async function updateTask(user, taskId, patch) {
+    const body = {};
+    if (patch.title !== undefined) body.title = clean(patch.title, 300);
+    if (patch.notes !== undefined) body.notes = clean(patch.notes, 4000);
+    if (patch.due !== undefined) body.due = patch.due ? due(patch.due) : null;
+    if (patch.done !== undefined) {
+        body.status = patch.done ? 'completed' : 'needsAction';
+        if (!patch.done) body.completed = null;
+    }
+    const t = await onList(user, (id) => google(user, `${TASKS}/lists/${id}/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body }));
+    const link = await kv.get(linkKey(taskId));
+    if (link && patch.done !== undefined) await setItemStatus(link, patch.done ? 'DONE' : 'IN_PROGRESS', user);
+    return shortTask(t);
+}
+async function deleteTask(user, taskId) {
+    await onList(user, (id) => google(user, `${TASKS}/lists/${id}/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }));
+    return { ok: true };
+}
+
+// ---------- calendar (the person's "Aurora" calendar) ----------
+const shortEvent = (e) => ({ id: e.id, title: e.summary || '(no title)', notes: e.description || '', start: e.start?.dateTime || e.start?.date, end: e.end?.dateTime || e.end?.date, allDay: !!e.start?.date, link: e.htmlLink, location: e.location || '' });
+async function listEvents(user, { from, to } = {}) {
+    const timeMin = from ? new Date(from).toISOString() : new Date(Date.now() - 86400e3).toISOString();
+    const timeMax = to ? new Date(to).toISOString() : new Date(Date.now() + 60 * 86400e3).toISOString();
+    const r = await onCalendar(user, (id) => google(user, `${CAL}/calendars/${encodeURIComponent(id)}/events`, { query: { timeMin, timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: 100 } }));
+    return (r.items || []).map(shortEvent);
+}
+async function createEvent(user, { title, notes, start, end, allDay, location }) {
+    title = clean(title, 300);
+    if (!title) throw fail(400, 'Write an event title');
+    const tz = user.tz || 'Asia/Jakarta';
+    let body;
+    if (allDay) {
+        const s = String(start || '').slice(0, 10);
+        if (!isDate(s)) throw fail(400, 'Choose a date');
+        const e = isDate(String(end || '').slice(0, 10)) ? String(end).slice(0, 10) : s;
+        const next = new Date(`${e}T00:00:00Z`);
+        next.setUTCDate(next.getUTCDate() + 1);
+        body = { start: { date: s }, end: { date: next.toISOString().slice(0, 10) } };
+    } else {
+        // Local wall-clock time "YYYY-MM-DDTHH:MM" in the person's time zone, or a full ISO time.
+        const ok = (v) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(v || ''));
+        if (!ok(start)) throw fail(400, 'Choose a start date and time');
+        const s = String(start).slice(0, 16);
+        let e = ok(end) ? String(end).slice(0, 16) : null;
+        if (!e) {
+            const d = new Date(`${s}:00Z`);
+            d.setUTCMinutes(d.getUTCMinutes() + 60);
+            e = d.toISOString().slice(0, 16);
+        }
+        if (e <= s) throw fail(400, 'The end must be after the start');
+        body = { start: { dateTime: `${s}:00`, timeZone: tz }, end: { dateTime: `${e}:00`, timeZone: tz } };
+    }
+    const ev = await onCalendar(user, (id) => google(user, `${CAL}/calendars/${encodeURIComponent(id)}/events`, { method: 'POST', body: { summary: title, description: clean(notes, 4000) || undefined, location: clean(location, 300) || undefined, ...body } }));
+    return shortEvent(ev);
+}
+async function deleteEvent(user, eventId) {
+    await onCalendar(user, (id) => google(user, `${CAL}/calendars/${encodeURIComponent(id)}/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' }));
+    return { ok: true };
+}
+
+// ---------- projects ----------
+const STATUSES = ['TODO', 'IN_PROGRESS', 'DONE'];
+const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH'];
+function roleIn(p, user) {
+    if (p.ownerEmail === user.email) return 'OWNER';
+    return p.members.find((m) => m.email === user.email)?.role || null;
+}
+async function mustProject(user, id, need = 'VIEWER') {
+    const p = id ? await loadProject(clean(id, 80)) : null;
+    const role = p && roleIn(p, user);
+    if (!role) throw fail(404, 'Project not found');
+    const rank = { VIEWER: 0, EDITOR: 1, OWNER: 2 };
+    if (rank[role] < rank[need]) throw fail(403, need === 'OWNER' ? 'Only the project owner can do this' : 'You can only view this project');
+    return { p, role };
+}
+const projectView = (p, role) => ({ ...p, role });
+async function listProjects(user) {
+    const ids = (await kv.smembers(indexKey(user.email))) || [];
+    const all = ids.length ? await kv.mget(...ids.map(projectKey)) : [];
+    return all.filter(Boolean).filter((p) => roleIn(p, user)).map((p) => ({
+        id: p.id, name: p.name, status: p.status, ownerEmail: p.ownerEmail, ownerName: p.ownerName, role: roleIn(p, user),
+        open: p.items.filter((i) => i.status !== 'DONE').length, total: p.items.length, updatedAt: p.updatedAt,
+    })).sort((a, b) => (a.status === b.status ? String(b.updatedAt).localeCompare(String(a.updatedAt)) : a.status === 'ACTIVE' ? -1 : 1));
+}
+async function createProject(user, { name, description }) {
+    name = clean(name, 150);
+    if (!name) throw fail(400, 'Write a project name');
+    const p = { id: newId(), name, description: clean(description, 4000), status: 'ACTIVE', ownerEmail: user.email, ownerName: user.name, members: [], items: [], createdAt: new Date().toISOString() };
+    await saveProject(p);
+    await kv.sadd(indexKey(user.email), p.id);
+    return projectView(p, 'OWNER');
+}
+// The PIC's own Google Tasks list gets a copy of the action item when the PIC has signed in to Aurora Work.
+async function syncItem(p, item) {
+    const picUid = item.pic ? await kv.get(emailKey(item.pic)) : null;
+    const pic = picUid ? await loadUser(picUid) : null;
+    if (item.g && (!pic || item.g.uid !== pic.id)) {
+        const old = await loadUser(item.g.uid);
+        if (old) await deleteTask(old, item.g.id).catch(() => {});
+        await kv.del(linkKey(item.g.id));
+        item.g = null;
+    }
+    if (!pic || !has(pic, TASKS_SCOPE)) return;
+    const body = { title: item.title, notes: [`Project: ${p.name}`, item.notes, `Open: https://www.aurofa.com/work#project=${p.id}`].filter(Boolean).join('\n'), due: due(item.due) || null, status: item.status === 'DONE' ? 'completed' : 'needsAction' };
+    try {
+        if (item.g) await onList(pic, (id) => google(pic, `${TASKS}/lists/${id}/tasks/${encodeURIComponent(item.g.id)}`, { method: 'PATCH', body }));
+        else {
+            const t = await onList(pic, (id) => google(pic, `${TASKS}/lists/${id}/tasks`, { method: 'POST', body }));
+            item.g = { uid: pic.id, id: t.id };
+        }
+        await kv.set(linkKey(item.g.id), { pid: p.id, item: item.id, name: p.name });
+        item.syncError = null;
+    } catch (e) {
+        if (e.google && e.status === 404 && item.g) {
+            item.g = null;
+            return syncItem(p, item);
+        }
+        item.syncError = e.message;
+    }
+}
+async function setItemStatus(link, status, user) {
+    const p = await loadProject(link.pid);
+    const item = p?.items.find((i) => i.id === link.item);
+    if (!item || item.status === status || (status !== 'DONE' && item.status !== 'DONE')) return;
+    item.status = status;
+    item.doneAt = status === 'DONE' ? new Date().toISOString() : null;
+    item.doneBy = status === 'DONE' ? user.email : null;
+    await saveProject(p);
+}
+const markItemFromGoogle = (link, user) => setItemStatus(link, 'DONE', user);
+function itemFields(body, p) {
+    const f = {};
+    if (body.title !== undefined) f.title = clean(body.title, 300);
+    if (body.notes !== undefined) f.notes = clean(body.notes, 4000);
+    if (body.link !== undefined) f.link = /^https?:\/\//.test(clean(body.link, 1000)) ? clean(body.link, 1000) : '';
+    if (body.due !== undefined) f.due = isDate(body.due) ? body.due : null;
+    if (body.priority !== undefined) f.priority = PRIORITIES.includes(body.priority) ? body.priority : 'MEDIUM';
+    if (body.status !== undefined) {
+        if (!STATUSES.includes(body.status)) throw fail(400, 'Unknown status');
+        f.status = body.status;
+    }
+    if (body.pic !== undefined) {
+        const pic = normEmail(body.pic);
+        if (pic && pic !== p.ownerEmail && !p.members.some((m) => m.email === pic)) throw fail(400, 'The person in charge must be a member of the project');
+        f.pic = pic || null;
+    }
+    return f;
+}
+async function addItem(user, pid, body) {
+    const { p } = await mustProject(user, pid, 'EDITOR');
+    if (p.items.length >= 500) throw fail(400, 'A project can hold up to 500 action items');
+    const item = { id: newId(), title: '', notes: '', link: '', due: null, priority: 'MEDIUM', status: 'TODO', pic: user.email, createdBy: user.email, createdAt: new Date().toISOString(), ...itemFields(body, p) };
+    if (!item.title) throw fail(400, 'Write the action item');
+    p.items.push(item);
+    await syncItem(p, item);
+    await saveProject(p);
+    return projectView(p, roleIn(p, user));
+}
+async function updateItem(user, pid, itemId, body) {
+    const { p, role } = await mustProject(user, pid);
+    const item = p.items.find((i) => i.id === itemId);
+    if (!item) throw fail(404, 'Action item not found');
+    const f = itemFields(body, p);
+    // A viewer who is the PIC may still move their own item along.
+    if (role === 'VIEWER' && !(item.pic === user.email && Object.keys(f).every((k) => k === 'status'))) throw fail(403, 'You can only view this project');
+    if (f.title === '') delete f.title;
+    if (f.status && f.status !== item.status) {
+        f.doneAt = f.status === 'DONE' ? new Date().toISOString() : null;
+        f.doneBy = f.status === 'DONE' ? user.email : null;
+    }
+    Object.assign(item, f, { updatedAt: new Date().toISOString() });
+    await syncItem(p, item);
+    await saveProject(p);
+    return projectView(p, role);
+}
+async function deleteItem(user, pid, itemId) {
+    const { p, role } = await mustProject(user, pid, 'EDITOR');
+    const item = p.items.find((i) => i.id === itemId);
+    if (!item) throw fail(404, 'Action item not found');
+    if (item.g) {
+        const pic = await loadUser(item.g.uid);
+        if (pic) await deleteTask(pic, item.g.id).catch(() => {});
+        await kv.del(linkKey(item.g.id));
+    }
+    p.items = p.items.filter((i) => i !== item);
+    await saveProject(p);
+    return projectView(p, role);
+}
+async function removeProjectData(p) {
+    for (const item of p.items) {
+        if (!item.g) continue;
+        const pic = await loadUser(item.g.uid);
+        if (pic) await deleteTask(pic, item.g.id).catch(() => {});
+        await kv.del(linkKey(item.g.id));
+    }
+    for (const email of [p.ownerEmail, ...p.members.map((m) => m.email)]) await kv.srem(indexKey(email), p.id);
+    await kv.del(projectKey(p.id));
+}
+
+// ---------- AI assistant ----------
+const TOOLS = [
+    ['list_tasks', 'List the user\'s tasks in their "Aurora - Tasks" Google Tasks list.', {}],
+    ['create_task', 'Create a task in the user\'s "Aurora - Tasks" Google Tasks list.', { title: { type: 'string' }, notes: { type: 'string' }, due: { type: 'string', description: 'YYYY-MM-DD' } }, ['title']],
+    ['complete_task', 'Mark a task done (or not done).', { task_id: { type: 'string' }, done: { type: 'boolean' } }, ['task_id']],
+    ['list_events', 'List events in the user\'s "Aurora" Google Calendar between two dates.', { from: { type: 'string', description: 'YYYY-MM-DD' }, to: { type: 'string', description: 'YYYY-MM-DD' } }],
+    ['create_event', 'Create an event in the user\'s "Aurora" Google Calendar. Times are local wall-clock times in the user\'s time zone.', { title: { type: 'string' }, start: { type: 'string', description: 'YYYY-MM-DDTHH:MM, or YYYY-MM-DD when all_day' }, end: { type: 'string', description: 'YYYY-MM-DDTHH:MM (default one hour after start)' }, all_day: { type: 'boolean' }, notes: { type: 'string' }, location: { type: 'string' } }, ['title', 'start']],
+    ['list_projects', 'List the projects the user owns or is a member of, with counts of open action items.', {}],
+    ['get_project', 'Get one project with its members and action items.', { project_id: { type: 'string' } }, ['project_id']],
+    ['create_project', 'Create a project owned by the user.', { name: { type: 'string' }, description: { type: 'string' } }, ['name']],
+    ['add_action_item', 'Add an action item to a project. pic is the email of the person in charge (a project member; default the user).', { project_id: { type: 'string' }, title: { type: 'string' }, pic: { type: 'string' }, due: { type: 'string', description: 'YYYY-MM-DD' }, priority: { type: 'string', enum: PRIORITIES }, notes: { type: 'string' } }, ['project_id', 'title']],
+    ['update_action_item', 'Change an action item\'s status, due date, priority or person in charge.', { project_id: { type: 'string' }, item_id: { type: 'string' }, status: { type: 'string', enum: STATUSES }, due: { type: 'string' }, priority: { type: 'string', enum: PRIORITIES }, pic: { type: 'string' }, title: { type: 'string' } }, ['project_id', 'item_id']],
+].map(([name, description, properties, required = []]) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } }));
+
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+async function runTool(user, name, a) {
+    switch (name) {
+        case 'list_tasks': return (await listTasks(user)).slice(0, 60);
+        case 'create_task': return createTask(user, a);
+        case 'complete_task': return updateTask(user, a.task_id, { done: a.done !== false });
+        case 'list_events': return listEvents(user, { from: a.from, to: a.to && `${a.to}T23:59:59` });
+        case 'create_event': return createEvent(user, { ...a, allDay: a.all_day });
+        case 'list_projects': return listProjects(user);
+        case 'get_project': return (await mustProject(user, a.project_id)).p;
+        case 'create_project': return createProject(user, a);
+        case 'add_action_item': return addItem(user, a.project_id, pick(a, ['title', 'pic', 'due', 'priority', 'notes'])).then((p) => ({ ok: true, project: p.name, items: p.items.length }));
+        case 'update_action_item': return updateItem(user, a.project_id, a.item_id, pick(a, ['status', 'due', 'priority', 'pic', 'title'])).then((p) => ({ ok: true, project: p.name }));
+        default: throw fail(400, 'Unknown tool');
+    }
+}
+async function openai(messages) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${OPENAI_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: OPENAI_MODEL, messages, tools: TOOLS, parallel_tool_calls: false }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw fail(502, r.status === 429 ? 'The AI assistant is busy or out of credit. Please try again later.' : 'The AI assistant is not available right now.');
+    return j.choices?.[0]?.message;
+}
+async function chat(user, body) {
+    if (!OPENAI_KEY) throw fail(503, 'The AI assistant is not set up yet.');
+    const day = new Date().toISOString().slice(0, 10);
+    const used = await kv.incr(`work:chat:${user.id}:${day}`);
+    if (used === 1) await kv.expire(`work:chat:${user.id}:${day}`, 2 * 86400);
+    if (used > CHAT_PER_DAY) throw fail(429, `You reached today's limit of ${CHAT_PER_DAY} messages to the assistant.`);
+    const history = (Array.isArray(body.messages) ? body.messages : []).slice(-20)
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+    if (!history.length || history.at(-1).role !== 'user') throw fail(400, 'Write a message');
+    const tz = user.tz || 'Asia/Jakarta';
+    const now = new Date().toLocaleString('en-GB', { timeZone: tz, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const messages = [{
+        role: 'system',
+        content: `You are the assistant inside Aurora Work (www.aurofa.com/work). You help ${user.name} (${user.email}) manage tasks, projects and their calendar. Now: ${now}, time zone ${tz}. `
+            + 'Use the tools to read or change data; never claim you did something you did not do. Tasks go to the "Aurora - Tasks" list in Google Tasks and events to the "Aurora" calendar in Google Calendar; you cannot see other lists or calendars. '
+            + 'Before deleting or reassigning anything, or when the request is ambiguous (which project, which date), ask a short question first. Reply in the language the user writes in, briefly, and list what you created or changed.',
+    }, ...history];
+    const done = [];
+    for (let step = 0; step < 6; step++) {
+        const msg = await openai(messages);
+        if (!msg) throw fail(502, 'The AI assistant did not answer');
+        messages.push(msg);
+        if (!msg.tool_calls?.length) return { reply: msg.content || '', actions: done };
+        for (const call of msg.tool_calls) {
+            let result;
+            try {
+                result = await runTool(user, call.function.name, JSON.parse(call.function.arguments || '{}'));
+                if (!call.function.name.startsWith('list_') && call.function.name !== 'get_project') done.push(call.function.name);
+            } catch (e) {
+                result = { error: e.message };
+            }
+            messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result).slice(0, 12000) });
+        }
+    }
+    return { reply: 'I stopped after several steps. Please check the result and tell me what to do next.', actions: done };
+}
+
+// ---------- actions ----------
+const actions = {
+    // Start Google sign-in. ?consent=1 forces the consent screen (to get a refresh token or a scope the person unticked).
+    async login(req, res) {
+        if (!CLIENT_ID || !CLIENT_SECRET) throw fail(500, 'Google sign-in is not set up');
+        const nonce = crypto.randomBytes(16).toString('hex');
+        const params = new URLSearchParams({
+            client_id: CLIENT_ID, redirect_uri: REDIRECT, response_type: 'code', scope: SCOPES, access_type: 'offline',
+            include_granted_scopes: 'true', state: nonce, prompt: req.query.consent ? 'consent' : 'select_account',
+        });
+        res.setHeader('Set-Cookie', `aurora_work_state=${nonce}.${mac(nonce)}; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+        res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params}`);
+    },
+    async callback(req, res) {
+        const back = (q) => res.redirect(302, `/work?${q}`);
+        const [nonce, sig] = readCookie(req, 'aurora_work_state').split('.');
+        if (!nonce || !sig || !same(sig, mac(nonce)) || nonce !== String(req.query.state || '')) return back('google=error');
+        if (req.query.error || !req.query.code) return back('google=cancelled');
+        const t = await token({ grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: REDIRECT });
+        const me = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${t.access_token}` } }).then((r) => r.json());
+        if (!me.sub || !me.email || me.email_verified === false) return back('google=error');
+        const uid = `g${me.sub}`;
+        const old = (await loadUser(uid)) || {};
+        const user = {
+            ...old, id: uid, email: normEmail(me.email), name: me.name || me.email, picture: me.picture || null,
+            access: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000, refresh: t.refresh_token || old.refresh,
+            scopes: String(t.scope || '').split(' '), connectedAt: old.connectedAt || new Date().toISOString(),
+        };
+        // Google gives a refresh token only on consent; ask once more if we have none.
+        if (!user.refresh) return res.redirect(302, '/api/work?a=login&consent=1');
+        await saveUser(user);
+        await kv.set(emailKey(user.email), uid);
+        setCookies(res, sessionCookie(uid), 'aurora_work_state=; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+        const missing = !has(user, TASKS_SCOPE) || !has(user, CAL_SCOPE);
+        return back(missing ? 'google=partial' : 'google=connected');
+    },
+    async logout(req, res) {
+        setCookies(res, sessionCookie(null));
+        return { ok: true };
+    },
+    async me(req, res, user) {
+        if (req.query.tz && /^[A-Za-z_]+\/[A-Za-z_\/-]+$/.test(String(req.query.tz)) && req.query.tz !== user.tz) {
+            user.tz = String(req.query.tz);
+            await saveUser(user);
+        }
+        return { id: user.id, email: user.email, name: user.name, picture: user.picture, tz: user.tz || 'Asia/Jakarta', tasks: has(user, TASKS_SCOPE), calendar: has(user, CAL_SCOPE), ai: !!OPENAI_KEY };
+    },
+    tasks: (req, res, user) => listTasks(user),
+    createTask: (req, res, user) => createTask(user, req.body || {}),
+    updateTask: (req, res, user) => updateTask(user, clean(req.body?.id, 200), req.body || {}),
+    deleteTask: async (req, res, user) => {
+        const id = clean(req.body?.id, 200);
+        if (await kv.get(linkKey(id))) throw fail(400, 'This task belongs to a project. Change it in the project.');
+        return deleteTask(user, id);
+    },
+    events: (req, res, user) => listEvents(user, { from: req.query.from, to: req.query.to }),
+    createEvent: (req, res, user) => createEvent(user, req.body || {}),
+    deleteEvent: (req, res, user) => deleteEvent(user, clean(req.body?.id, 300)),
+    projects: (req, res, user) => listProjects(user),
+    project: async (req, res, user) => {
+        const { p, role } = await mustProject(user, req.query.id);
+        return projectView(p, role);
+    },
+    createProject: (req, res, user) => createProject(user, req.body || {}),
+    async updateProject(req, res, user) {
+        const { p, role } = await mustProject(user, req.body?.id, 'OWNER');
+        const b = req.body;
+        if (b.name !== undefined && clean(b.name, 150)) p.name = clean(b.name, 150);
+        if (b.description !== undefined) p.description = clean(b.description, 4000);
+        if (b.status === 'ACTIVE' || b.status === 'COMPLETED') {
+            p.status = b.status;
+            p.completedAt = b.status === 'COMPLETED' ? new Date().toISOString() : null;
+        }
+        await saveProject(p);
+        return projectView(p, role);
+    },
+    async deleteProject(req, res, user) {
+        const { p } = await mustProject(user, req.body?.id, 'OWNER');
+        await removeProjectData(p);
+        return { ok: true };
+    },
+    async addMember(req, res, user) {
+        const { p, role } = await mustProject(user, req.body?.id, 'OWNER');
+        const email = normEmail(req.body?.email);
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw fail(400, 'Write a valid email address');
+        if (email === p.ownerEmail) throw fail(400, 'The owner is already in the project');
+        const r = req.body?.role === 'VIEWER' ? 'VIEWER' : 'EDITOR';
+        const m = p.members.find((x) => x.email === email);
+        if (m) m.role = r;
+        else {
+            if (p.members.length >= 50) throw fail(400, 'A project can have up to 50 members');
+            p.members.push({ email, role: r, invitedAt: new Date().toISOString() });
+        }
+        await kv.sadd(indexKey(email), p.id);
+        await saveProject(p);
+        return projectView(p, role);
+    },
+    async removeMember(req, res, user) {
+        const email = normEmail(req.body?.email);
+        const { p, role } = await mustProject(user, req.body?.id, email === user.email ? 'VIEWER' : 'OWNER');
+        if (email === p.ownerEmail) throw fail(400, 'The owner cannot leave; delete the project instead');
+        p.members = p.members.filter((m) => m.email !== email);
+        for (const item of p.items.filter((i) => i.pic === email)) {
+            item.pic = p.ownerEmail;
+            await syncItem(p, item);
+        }
+        await kv.srem(indexKey(email), p.id);
+        await saveProject(p);
+        return email === user.email ? { left: true } : projectView(p, role);
+    },
+    addItem: (req, res, user) => addItem(user, req.body?.id, req.body || {}),
+    updateItem: (req, res, user) => updateItem(user, req.body?.id, clean(req.body?.item, 80), req.body || {}),
+    deleteItem: (req, res, user) => deleteItem(user, req.body?.id, clean(req.body?.item, 80)),
+    chat: (req, res, user) => chat(user, req.body || {}),
+    // Remove everything Aurora Work keeps about the person and revoke its Google access.
+    async deleteAccount(req, res, user) {
+        const ids = (await kv.smembers(indexKey(user.email))) || [];
+        for (const id of ids) {
+            const p = await loadProject(id);
+            if (!p) continue;
+            if (p.ownerEmail === user.email) await removeProjectData(p);
+            else {
+                p.members = p.members.filter((m) => m.email !== user.email);
+                for (const item of p.items.filter((i) => i.pic === user.email)) {
+                    item.pic = p.ownerEmail;
+                    await syncItem(p, item);
+                }
+                await saveProject(p);
+            }
+        }
+        if (user.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.refresh)}`, { method: 'POST' }).catch(() => {});
+        await kv.del(userKey(user.id), emailKey(user.email), indexKey(user.email));
+        setCookies(res, sessionCookie(null));
+        return { ok: true };
+    },
+};
+
+export default async function handler(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    const name = String(req.query.a || '');
+    const action = actions[name];
+    if (!action) return res.status(404).json({ error: 'Unknown action' });
+    if (!SECRET) return res.status(500).json({ error: 'Session secret is not set' });
+    const reads = ['login', 'callback', 'me', 'tasks', 'events', 'projects', 'project'];
+    if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
+    try {
+        if (name === 'login' || name === 'callback' || name === 'logout') {
+            const out = await action(req, res);
+            return res.writableEnded ? undefined : res.json(out);
+        }
+        const uid = sessionUid(req);
+        const user = uid ? await loadUser(uid) : null;
+        if (!user) return res.status(401).json({ error: 'Please sign in with Google' });
+        const out = await action(req, res, user);
+        return res.writableEnded ? undefined : res.json(out);
+    } catch (error) {
+        if (name === 'callback') return res.redirect(302, '/work?google=error');
+        return res.status(error.status && error.status < 600 ? error.status : 500).json({ error: error.message || 'Something went wrong' });
+    }
+}
