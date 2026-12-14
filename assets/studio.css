@@ -1,0 +1,25 @@
+:root{--brand:#163c4e;--ink:#112e3c;--mute:#46606a;--line:#d7dad5;--radius:7px;--bg:#faf9f4}
+body{color:var(--ink);background:var(--bg)}
+h1,h2,.brand,.logo{font-family:Georgia,serif;letter-spacing:-.035em;font-weight:400}
+.brand,.logo{font-size:23px;font-weight:bold}
+.top{background:var(--bg)}
+.top .brand img,.logo img{display:none}
+.brand:before,.logo:before{content:"";width:28px;height:28px;background:repeating-radial-gradient(circle at bottom center,#b74b28 0 3px,transparent 4px 6px);border-radius:50%}
+.hero,.intro,article ol{background:#112e3c}
+.hero p,.intro p{color:#dfebeb}
+.hero .btn{color:#112e3c}
+.kicker,li b{color:#ffbc8f}
+.offers article,.session,.brief,article,.box,.btn,article li{border-radius:7px;box-shadow:none}
+.offers b,.session b,.offers span,article small{color:#9e401f}
+footer,article~section{background:#ecece4}
+button.primary{background:#112e3c}
+body.auth{min-height:100vh;margin:0;display:grid;align-items:center;background:linear-gradient(90deg,#faf9f4 54%,transparent 54%),url(/assets/dawn.svg) right center/50% auto no-repeat,#233d5b}
+.auth main{width:min(94%,560px);margin:24px auto 24px 5%}
+.auth h1{font-size:clamp(31px,4vw,46px);line-height:1.12}
+.auth .box{background:var(--bg);border:0;padding:18px}
+.auth form input{width:100%;margin:6px 0 16px}
+.auth a{color:#943718}
+.auth .logo{color:#112e3c}
+@media(max-width:1150px){body.auth{background:#faf9f4}.auth main{margin:auto}}
+.legal,footer{overflow-wrap:anywhere}
+@media(max-width:520px){.legal{padding:18px}.legal ul{padding-left:18px}}

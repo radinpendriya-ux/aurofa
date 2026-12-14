@@ -1,3 +1,5 @@
+import {notify} from './_notify.js';
+import {orders,eraseOrders} from './_orders.js';
 import { business, scopes as businessScopes } from './_business.js';
 import { allowedWrite, same, cookieValue } from './_security.js';
 // Aurora Work: projects, tasks and a calendar for any Google account, with an AI assistant (OpenAI) that can act on them.
@@ -621,6 +623,7 @@ const ytActions = {
 
 // ---------- actions ----------
 const actions = {
+    orders: (req,res,user) => orders(kv,user,req.body || {}),
     // Identity only. Do not request offline access or replace existing integration grants.
     async identify(req, res) {
         if (!CLIENT_ID || !CLIENT_SECRET) throw fail(500, 'Google sign-in is not set up');
@@ -681,10 +684,10 @@ const actions = {
             if (await kv.get(emailKey(email)) !== uid) return res.redirect(302, entry + '?error=mismatch');
             if (!old.id) {
                 const profile = {id:uid, email, name:me.name || email, picture:me.picture || null, scopes:[], connectedAt:new Date().toISOString()};
-                await kv.set(userKey(uid), seal(profile), {nx:true});
+                if(await kv.set(userKey(uid), seal(profile), {nx:true})) await notify('welcome',email,crypto.randomUUID());
             }
             setCookies(res, sessionCookie(uid), 'aurora_work_state=; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
-            return back('google=connected');
+            return res.redirect(302, '/portal');
         }
         const user = {
             ...old, id: uid, email: normEmail(me.email), name: me.name || me.email, picture: me.picture || null,
@@ -797,6 +800,7 @@ const actions = {
         }
         if (user.yt?.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.yt.refresh)}`, { method: 'POST' }).catch(() => {});
         if (user.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(user.refresh)}`, { method: 'POST' }).catch(() => {});
+        await eraseOrders(kv,user.id);
         await kv.del(userKey(user.id), ytKey(user.id), emailKey(user.email), indexKey(user.email));
         setCookies(res, sessionCookie(null));
         return { ok: true };

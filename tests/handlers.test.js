@@ -1,3 +1,4 @@
+process.env.AURORA_RESEND_ENABLED="0";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -161,7 +162,7 @@ test('Basic Google login binds the selected email, verifies identity and preserv
         };
         assert.match((await callback(signupState)).url,/google=error/);
         const success=await signup();
-        assert.equal(success.url,'/work?google=connected');
+        assert.equal(success.url,'/portal');
         assert.ok(success.headers['Set-Cookie'][0].includes('HttpOnly'));
         assert.equal(records.get('work:email:'+email),'g81234');
         const saved=records.get('work:user:g81234');

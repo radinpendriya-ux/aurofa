@@ -1,3 +1,4 @@
+import {orders} from './_orders.js';
 import { sandbox } from './_midtrans.js';
 import { desk } from './_desk.js';
 // Aurora AI Agent: inbox for Facebook Pages and Instagram professional accounts (PT Aurora Teknologi Nusantara).
@@ -197,6 +198,10 @@ function currentPage(user) {
 
 // ---------- actions ----------
 const actions = {
+    async orders(req,res,uid){
+        if(!isOwner(uid)) throw Object.assign(new Error('Khusus pemilik Aurora.'),{status:403});
+        return orders(kv,{id:uid},req.body || {},true);
+    },
     async sandbox(req, res, uid) {
         return sandbox({owner:isOwner(uid),uid,body:req.body||{},kv,key:process.env.MIDTRANS_SANDBOX_SERVER_KEY});
     },

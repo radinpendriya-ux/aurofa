@@ -1,6 +1,7 @@
 const get=id=>document.getElementById(id);
 const plan=get('plan'), service=get('service');
 function update(){
+    get('request').href='/portal?produk='+service.value;
     const product=get(service.value);
     const summary=[product.querySelector('h3').textContent,product.querySelector('b').textContent,
         ...['goal','tools','time'].map(id=>get(id).value.trim() && get(id).parentElement.firstChild.textContent+' — '+get(id).value.trim())].filter(Boolean).join('\n');
@@ -17,3 +18,7 @@ plan.onsubmit=event=>event.preventDefault();
 get('print').onclick=()=>window.print();
 plan.hidden=false;
 update();
+
+get('request').onclick=()=>{
+    sessionStorage.setItem('orderDraft:'+service.value, get('summary').textContent);
+};
