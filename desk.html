@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <meta name="robots" content="noindex" />
+        <title>Service desk · Aurora</title>
+        <link rel="stylesheet" href="/assets/desk.css" />
+        <script type="module" src="/assets/desk.js"></script>
+    </head>
+    <body>
+        <header>
+            <a href="/app" class="logo"><img src="/assets/aurora.svg" width="34" alt="" />Aurora</a
+            ><span>Service desk</span><strong id="business"></strong><a id="switch" href="/desk?demo=1">Try demo</a>
+        </header>
+        <main>
+            <nav id="nav" hidden>
+                <button>Inbox</button><button>Customers</button><button>Knowledge</button><button>Overview</button
+                ><button>Activity</button><button>Settings</button>
+            </nav>
+            <div role="status" id="notice">Opening workspace…</div>
+            <div id="panel"></div>
+        </main>
+        <dialog id="review">
+            <form method="dialog">
+                <h2>Review reply</h2>
+                <strong id="target"></strong>
+                <p id="preview"></p>
+                <button value="cancel" autofocus>Cancel</button>
+                <button value="ok" class="primary" id="approve">Confirm send</button>
+            </form>
+        </dialog>
+    </body>
+</html>

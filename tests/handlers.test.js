@@ -8,6 +8,7 @@ process.env.AURORA_APP_SECRET = 'test-app';
 process.env.AURORA_SESSION_SECRET = 'test-session';
 const records = new Map(), operations = [];
 globalThis.testStore = {
+    smembers: async () => [],
     get: async k => records.get(k),
     set: async (k, v) => records.set(k, v),
     del: async k => records.delete(k),

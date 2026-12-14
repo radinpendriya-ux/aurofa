@@ -1,3 +1,4 @@
+import { desk } from './_desk.js';
 // Aurora AI Agent: inbox for Facebook Pages and Instagram professional accounts (PT Aurora Teknologi Nusantara).
 // One serverless function, routed by ?a=. A business signs in with Facebook Login for Business, picks one Page (and
 // its linked Instagram account), then reads and answers Messenger / Instagram DMs, moderates comments and reads
@@ -195,6 +196,9 @@ function currentPage(user) {
 
 // ---------- actions ----------
 const actions = {
+    async desk(req, res, uid, user) {
+        return desk(req.body || {}, uid, user, mustPage(user), {actions, graph, isOwner, threadsProfile});
+    },
     // Public: what the browser needs to start Facebook Login for Business.
     async config() {
         return { appId: APP_ID, configId: process.env.AURORA_LOGIN_CONFIG_ID || null, graphVersion: 'v26.0' };
@@ -300,7 +304,7 @@ const actions = {
                 params: { fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count,comments.limit(10){id,text,username,timestamp,hidden,replies{id,text,username}}', limit: 10, ...(req.query.after ? { after: String(req.query.after).slice(0, 500) } : {}) },
             });
             // Older posts: the caller sends this cursor back as `after`.
-            if (data.paging?.next) res.setHeader('X-After', data.paging.cursors.after);
+            if (data.paging?.next) res?.setHeader('X-After', data.paging.cursors.after);
             const hidden = await hiddenInstagramComments(page);
             return (data.data || []).map((m) => {
                 const shown = m.comments?.data || [];

@@ -86,7 +86,7 @@ export default async function handler(req, res) {
                 const v = change.value || {};
                 const number = v.metadata?.phone_number_id || `waba:${entry.id}`;
                 const items = [
-                    ...(v.messages || []).map((m) => ({ type: 'message', from: m.from, kind: m.type, text: m.text?.body || m.button?.text || m.interactive?.button_reply?.title || `[${m.type}]`, ad: m.referral?.source_id || null })),
+                    ...(v.messages || []).map((m) => ({ type: 'message', sent: m.timestamp, from: m.from, kind: m.type, text: m.text?.body || m.button?.text || m.interactive?.button_reply?.title || `[${m.type}]`, ad: m.referral?.source_id || null })),
                     ...(v.message_echoes || []).map((m) => ({ type: 'echo', to: m.to, kind: m.type, text: m.text?.body || `[${m.type}]` })),
                     ...(v.statuses || []).map((st) => ({ type: 'status', to: st.recipient_id, status: st.status, error: st.errors?.[0]?.code || null })),
                 ];

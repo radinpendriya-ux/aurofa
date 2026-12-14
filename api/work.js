@@ -583,10 +583,11 @@ const ytActions = {
         const videos = ids.length ? await youtube(user, `${YT}/videos`, { query: { part: 'snippet', id: ids.join(','), fields: 'items(id,snippet(title,channelTitle))' } }) : {};
         const info = new Map((videos.items || []).map(v => [v.id, v.snippet]));
         const c = (s) => ({ id: s.id, author: s.snippet.authorDisplayName, avatar: s.snippet.authorProfileImageUrl, text: s.snippet.textDisplay, at: s.snippet.publishedAt, likes: s.snippet.likeCount, mine: s.snippet.authorChannelId?.value === yt.channel.id });
-        return { threads: (r.items || []).map((t) => ({ id: t.id, video: t.snippet.videoId, title: info.get(t.snippet.videoId)?.title, channel: info.get(t.snippet.videoId)?.channelTitle, top: c({ id: t.snippet.topLevelComment.id, snippet: t.snippet.topLevelComment.snippet }), replies: (t.replies?.comments || []).map((x) => c(x)).reverse(), canReply: t.snippet.canReply })), next: r.nextPageToken || null };
+        return { deskChannel: yt.channel.id, threads: (r.items || []).map((t) => ({ id: t.id, video: t.snippet.videoId, title: info.get(t.snippet.videoId)?.title, channel: info.get(t.snippet.videoId)?.channelTitle, top: c({ id: t.snippet.topLevelComment.id, snippet: t.snippet.topLevelComment.snippet }), replies: (t.replies?.comments || []).map((x) => c(x)).reverse(), canReply: t.snippet.canReply })), next: r.nextPageToken || null };
     },
     async ytReply(req, res, user) {
-        mustYt(user);
+        const yt = mustYt(user);
+        if (req.body?.deskChannel !== undefined && (req.body.deskChannel !== yt.channel.id || req.body.confirm !== true)) throw fail(409, 'Check YouTube channel');
         const parentId = clean(req.body?.parent, 100);
         const text = clean(req.body?.text, 10000);
         if (!parentId || !text) throw fail(400, 'Write a reply');
@@ -661,7 +662,7 @@ const actions = {
             user.tz = String(req.query.tz);
             await saveUser(user);
         }
-        return { id: user.id, email: user.email, name: user.name, picture: user.picture, tz: user.tz || 'Asia/Jakarta', tasks: has(user, TASKS_SCOPE), calendar: has(user, CAL_SCOPE), ai: !!OPENAI_KEY, youtube: user.yt?.channel ? { title: user.yt.channel.title, thumb: user.yt.channel.thumb } : null };
+        return { id: user.id, email: user.email, name: user.name, picture: user.picture, tz: user.tz || 'Asia/Jakarta', tasks: has(user, TASKS_SCOPE), calendar: has(user, CAL_SCOPE), ai: !!OPENAI_KEY, youtube: user.yt?.channel ? { id: user.yt.channel.id, title: user.yt.channel.title, thumb: user.yt.channel.thumb } : null };
     },
     tasks: (req, res, user) => listTasks(user),
     createTask: (req, res, user) => createTask(user, req.body || {}),

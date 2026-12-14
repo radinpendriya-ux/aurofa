@@ -62,5 +62,13 @@ export async function eraseAccount(uid, user) {
         await changeGrant('aurora:threads:' + t.id, uid);
     }
     for (const t of Object.values(user.tiktokByPage || {})) await changeGrant('aurora:tiktok:' + t.openId, uid);
+    const index = 'desk:index:' + uid;
+    for (const scope of await kv.smembers(index)) {
+        if (!scope.startsWith('desk:' + uid + ':')) continue;
+        const log = scope + ':log';
+        const ids = await kv.lrange(log, 0, 99);
+        await kv.del(scope, log, ...ids.map(id => log + ':' + id));
+    }
+    await kv.del(index);
     await kv.del(userKey(uid));
 }
