@@ -5,6 +5,8 @@ import { registerHooks } from 'node:module';
 
 // Use a synthetic KV endpoint with no real credentials, even on developer machines.
 process.env.AURORA_APP_SECRET = 'test-app';
+process.env.AURORA_GOOGLE_CLIENT_ID = 'fixture';
+process.env.AURORA_GOOGLE_CLIENT_SECRET = 'fixture';
 process.env.AURORA_SESSION_SECRET = 'test-session';
 const records = new Map(), operations = [];
 globalThis.testStore = {
@@ -114,4 +116,60 @@ test('authenticated TikTok uploads are opaque and scoped to a single Page', asyn
         assert.equal((await call('tiktokSend', { url })).data.id, 'fixture');
         assert.equal((await call('tiktokSend', { url })).code, 400);
     } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Basic Google login binds the selected email, verifies identity and preserves existing connections', async () => {
+    const email = 'sample@example.com';
+    const req = {method:'POST', query:{a:'identify'}, body:{email}, headers};
+    const redirect = () => ({...response(), redirect(code,url){this.code=code;this.url=url;}});
+    assert.equal((await work({...req,headers:{host,origin:'https://other.example'}},response())).code,403);
+    const start = redirect();
+    await work(req,start);
+    assert.equal(start.code,303);
+    const params = new URL(start.url).searchParams;
+    assert.equal(params.get('scope'),'openid email profile');
+    assert.equal(params.get('login_hint'),email);
+    assert.equal(params.has('access_type'),false);
+    const cookie = start.headers['Set-Cookie'].split(';')[0];
+    assert.ok(!cookie.includes(email));
+    const query = {a:'callback',state:params.get('state'),code:'fake'};
+    const callback = async (state=query.state) => {
+        const res=redirect();
+        await work({method:'GET',headers:{cookie},query:{...query,state}},res);
+        return res;
+    };
+    const previous = globalThis.fetch;
+    try {
+        const me = {sub:'81234',email,email_verified:false};
+        globalThis.fetch=async url=>Response.json(url.includes('userinfo')?me:{access_token:'fixture'});
+        assert.match((await callback()).url,/google=error/);
+        me.email_verified=true;
+        assert.match((await callback('other')).url,/google=error/);
+        me.email='somebody@example.com';
+        assert.match((await callback()).url,/error=mismatch/);
+        assert.equal(records.has('work:user:g81234'),false);
+        me.email=email;
+        assert.equal((await callback()).url,'/login?error=new');
+        assert.equal(records.has('work:user:g81234'),false);
+        const registration=redirect();
+        await work({...req,body:{email,intent:'signup'}},registration);
+        const signupState=new URL(registration.url).searchParams.get('state');
+        const signup=async () => {
+            const result=redirect();
+            await work({method:'GET',headers:{cookie:registration.headers['Set-Cookie'].split(';')[0]},query:{...query,state:signupState}},result);
+            return result;
+        };
+        assert.match((await callback(signupState)).url,/google=error/);
+        const success=await signup();
+        assert.equal(success.url,'/work?google=connected');
+        assert.ok(success.headers['Set-Cookie'][0].includes('HttpOnly'));
+        assert.equal(records.get('work:email:'+email),'g81234');
+        const saved=records.get('work:user:g81234');
+        assert.ok(saved);
+        assert.equal((await signup()).url,success.url);
+        assert.equal((await callback()).url,success.url);
+        assert.equal(records.get('work:user:g81234'),saved);
+        me.sub='8888';
+        assert.match((await callback()).url,/error=mismatch/);
+    } finally {globalThis.fetch=previous;}
 });

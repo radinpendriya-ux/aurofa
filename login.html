@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Masuk · Aurora</title>
+<link rel="stylesheet" href="/assets/desk.css">
+<style>
+main{max-width:530px;margin:6vh auto}.box{padding:clamp(22px,5vw,42px)}
+.logo{margin-bottom:32px}h1{letter-spacing:-1px;font-size:28px;margin:0 0 12px}
+p{color:#506282}form{margin:24px 0}button.primary{width:100%;padding:13px}
+aside{border:0;border-top:1px solid #dee6f3;padding:20px 0 0;margin-top:24px}
+#issue{color:#98292c}small{display:block;margin-top:15px}
+</style>
+</head>
+<body>
+<main>
+<div class="box">
+<a href="/" class="logo"><img src="/assets/aurora.svg" width="38" alt="">Aurora</a>
+<h1>Masuk ke Aurora Work</h1>
+<p>Gunakan akun Google yang terdaftar.</p>
+<p>Belum punya akun? <a href="/signup">Daftar dengan Google</a></p>
+<p id="issue" role="alert" hidden></p>
+<form method="post" action="/api/work?a=identify">
+<label>Email Google (opsional)
+<input name="email" type="email" maxlength="200" placeholder="nama@gmail.com" autocomplete="email" autocapitalize="none"></label>
+<button class="primary" type="submit">Lanjutkan dengan Google →</button>
+<small>Kosongkan email untuk memilih akun di Google. Akses Drive, Tasks dan Kalender diminta terpisah.</small>
+</form>
+<aside><strong>Mengelola media sosial?</strong><p>Gunakan akun bisnis yang memiliki akses ke Halaman Anda.</p>
+<a href="/app">Masuk dengan Facebook untuk Bisnis →</a></aside>
+</div>
+<small><a href="/privacy">Privasi</a> · <a href="/terms">Ketentuan</a> · <a href="/contact">Bantuan</a></small>
+</main>
+<script>
+const message = new Map([
+    ['new','Akun belum terdaftar. Pilih Daftar dengan Google untuk membuat akun.'],
+    ['mismatch','Akun Google tidak cocok. Pilih akun yang sesuai dengan email terdaftar.'],
+    ['cancelled','Login dibatalkan. Anda dapat mencoba lagi.'],
+    ['email','Periksa kembali alamat email Anda.']
+]).get(new URLSearchParams(location.search).get('error'));
+if(message){
+    const issue=document.getElementById('issue');
+    issue.textContent=message;
+    issue.hidden=false;
+}
+</script>
+</body></html>

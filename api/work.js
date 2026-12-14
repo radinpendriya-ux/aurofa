@@ -621,6 +621,24 @@ const ytActions = {
 
 // ---------- actions ----------
 const actions = {
+    // Identity only. Do not request offline access or replace existing integration grants.
+    async identify(req, res) {
+        if (!CLIENT_ID || !CLIENT_SECRET) throw fail(500, 'Google sign-in is not set up');
+        if (req.body?.email != null && typeof req.body.email !== 'string') return res.redirect(303, '/login?error=email');
+        const email = normEmail(req.body?.email);
+        if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || req.body.email.trim().length > 200)) {
+            return res.redirect(303, '/login?error=email');
+        }
+        const nonce = (req.body?.intent === 'signup' ? 'signup-' : 'identity-') + crypto.randomBytes(16).toString('hex');
+        const binding = email ? mac(nonce + ':' + email) : 'any';
+        const params = new URLSearchParams({
+            client_id: CLIENT_ID, redirect_uri: REDIRECT, response_type: 'code', scope: 'openid email profile',
+            state: nonce, ...(email ? {login_hint:email} : {prompt:'select_account'}),
+        });
+        const state = nonce + '.' + binding;
+        res.setHeader('Set-Cookie', `aurora_work_state=${state}.${mac(state)}; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+        return res.redirect(303, 'https://accounts.google.com/o/oauth2/v2/auth?' + params);
+    },
     async business(req, res, user) {
         return business(user, req.body || {}, google);
     },
@@ -638,14 +656,36 @@ const actions = {
     },
     async callback(req, res) {
         const back = (q) => res.redirect(302, `/work?${q}`);
-        const [nonce, sig] = readCookie(req, 'aurora_work_state').split('.');
-        if (!nonce || !sig || !same(sig, mac(nonce)) || nonce !== String(req.query.state || '')) return back('google=error');
-        if (req.query.error || !req.query.code) return back('google=cancelled');
+        const parts = readCookie(req, 'aurora_work_state').split('.');
+        const sig = parts.pop();
+        const [nonce, binding] = parts;
+        const signup = nonce?.startsWith('signup-');
+        const identity = signup || nonce?.startsWith('identity-');
+        const entry = signup ? '/signup' : '/login';
+        if (parts.length !== (identity ? 2 : 1) || !nonce || !sig || !same(sig, mac(parts.join('.'))) || nonce !== String(req.query.state || '')) return back('google=error');
+        if (req.query.error || !req.query.code) return identity ? res.redirect(302, entry + '?error=cancelled') : back('google=cancelled');
         const t = await token({ grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: REDIRECT });
         const me = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${t.access_token}` } }).then((r) => r.json());
-        if (!me.sub || !me.email || me.email_verified === false) return back('google=error');
+        if (!me.sub || !me.email || ![true, 'true'].includes(me.email_verified)) return back('google=error');
+        if (identity && binding !== 'any' && !same(binding, mac(nonce + ':' + normEmail(me.email)))) {
+            return res.redirect(302, entry + '?error=mismatch');
+        }
         const uid = `g${me.sub}`;
         const old = (await loadUser(uid)) || {};
+        if (identity) {
+            const email = normEmail(me.email);
+            const owner = await kv.get(emailKey(email));
+            if ((owner && owner !== uid) || (old.email && old.email !== email)) return res.redirect(302, entry + '?error=mismatch');
+            if (!old.id && !signup) return res.redirect(302, '/login?error=new');
+            await kv.set(emailKey(email), uid, {nx:true});
+            if (await kv.get(emailKey(email)) !== uid) return res.redirect(302, entry + '?error=mismatch');
+            if (!old.id) {
+                const profile = {id:uid, email, name:me.name || email, picture:me.picture || null, scopes:[], connectedAt:new Date().toISOString()};
+                await kv.set(userKey(uid), seal(profile), {nx:true});
+            }
+            setCookies(res, sessionCookie(uid), 'aurora_work_state=; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+            return back('google=connected');
+        }
         const user = {
             ...old, id: uid, email: normEmail(me.email), name: me.name || me.email, picture: me.picture || null,
             access: t.access_token, exp: Date.now() + (t.expires_in || 3600) * 1000, refresh: t.refresh_token || old.refresh,
@@ -773,7 +813,7 @@ export default async function handler(req, res) {
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {
-        if (name === 'login' || name === 'callback' || name === 'logout' || name === 'ytCallback') {
+        if (name === 'identify' || name === 'login' || name === 'callback' || name === 'logout' || name === 'ytCallback') {
             const out = await action(req, res);
             return res.writableEnded ? undefined : res.json(out);
         }
