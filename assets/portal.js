@@ -155,7 +155,7 @@ function render({rows,email,more}){
     if(!admin){
         add(root,'h2','Langganan dan integrasi');
         add(root,'p','Paket bulanan masih dalam tahap penjajakan. Tidak ada tagihan berulang.');
-        for(const [label,url] of [['Produk','/produk'],['Aurora Work','/work'],['Google Business','/business'],['Media sosial','/app'],['WhatsApp','/whatsapp']])link(root,label,url);
+        for(const [label,url] of [['Produk','/produk-aurora'],['Aurora Work','/work'],['Google Business','/business'],['Media sosial','/app'],['WhatsApp','/whatsapp']])link(root,label,url);
     }
 }
 window.addEventListener("pageshow",e=>{if(e.persisted)run()});
