@@ -1,3 +1,4 @@
+import { business, scopes as businessScopes } from './_business.js';
 import { allowedWrite, same, cookieValue } from './_security.js';
 // Aurora Work: projects, tasks and a calendar for any Google account, with an AI assistant (OpenAI) that can act on them.
 // One serverless function, routed by ?a=. People sign in with Google; Aurora keeps its own task list ("Aurora - Tasks")
@@ -119,7 +120,7 @@ async function accessToken(user) {
     await saveUser(user);
     return user.access;
 }
-async function google(user, url, { method = 'GET', body, query } = {}) {
+async function google(user, url, { method = 'GET', body, query, plain } = {}) {
     const u = new URL(url);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined) u.searchParams.set(k, v);
     const r = await fetch(u, {
@@ -127,6 +128,7 @@ async function google(user, url, { method = 'GET', body, query } = {}) {
         headers: { Authorization: `Bearer ${await accessToken(user)}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
     });
+    if (plain && r.ok) return r.text();
     if (r.status === 204) return {};
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(fail(r.status === 404 ? 404 : r.status === 403 ? 403 : 424, j.error?.message || `Google error ${r.status}`), { google: true });
@@ -619,13 +621,17 @@ const ytActions = {
 
 // ---------- actions ----------
 const actions = {
+    async business(req, res, user) {
+        return business(user, req.body || {}, google);
+    },
     // Start Google sign-in. ?consent=1 forces the consent screen (to get a refresh token or a scope the person unticked).
     async login(req, res) {
         if (!CLIENT_ID || !CLIENT_SECRET) throw fail(500, 'Google sign-in is not set up');
-        const nonce = crypto.randomBytes(16).toString('hex');
+        const extra = Object.hasOwn(businessScopes,req.query.connect) ? req.query.connect : '';
+        const nonce = (extra ? extra + '-' : '') + crypto.randomBytes(16).toString('hex');
         const params = new URLSearchParams({
-            client_id: CLIENT_ID, redirect_uri: REDIRECT, response_type: 'code', scope: SCOPES, access_type: 'offline',
-            include_granted_scopes: 'true', state: nonce, prompt: req.query.consent ? 'consent' : 'select_account',
+            client_id: CLIENT_ID, redirect_uri: REDIRECT, response_type: 'code', scope: extra ? 'openid email profile '+businessScopes[extra] : SCOPES, access_type: 'offline',
+            include_granted_scopes: 'true', state: nonce, prompt: extra || req.query.consent ? 'consent' : 'select_account',
         });
         res.setHeader('Set-Cookie', `aurora_work_state=${nonce}.${mac(nonce)}; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
         res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params}`);
@@ -650,6 +656,7 @@ const actions = {
         await saveUser(user);
         await kv.set(emailKey(user.email), uid);
         setCookies(res, sessionCookie(uid), 'aurora_work_state=; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+        if (/^(files|profile)-/.test(nonce)) return res.redirect(302, '/business');
         const missing = !has(user, TASKS_SCOPE) || !has(user, CAL_SCOPE);
         return back(missing ? 'google=partial' : 'google=connected');
     },
