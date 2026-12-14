@@ -2,17 +2,18 @@
 // One serverless function, routed by ?a=. A business signs in with Facebook Login for Business, picks one Page (and
 // its linked Instagram account), then reads and answers Messenger / Instagram DMs, moderates comments and reads
 // insights. Tokens live encrypted in Vercel KV, keyed by the Facebook user; the browser only holds a signed session.
+import { allowedWrite, cookieValue, same, startLink, finishLink, ownedBy } from './_security.js';
+import { key, userKey, hiddenKey, loadUser, seal, unseal, eraseAccount, changeGrant } from './_accounts.js';
 import { kv } from '@vercel/kv';
 import crypto from 'node:crypto';
 import { searchReport } from './_search.js';
 import { today } from './visit.js';
-import { del as blobDel, list as blobList } from '@vercel/blob';
+import { del as blobDel } from '@vercel/blob';
 import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 
 const GRAPH = 'https://graph.facebook.com/v26.0';
 const APP_ID = process.env.AURORA_APP_ID || '1211180407761002';
 const APP_SECRET = process.env.AURORA_APP_SECRET;
-const SESSION_SECRET = process.env.AURORA_SESSION_SECRET || APP_SECRET;
 const COOKIE = 'aurora_session';
 // Threads is a separate Meta app (Threads use cases cannot be added to a Business app): its own id and secret.
 const THREADS_GRAPH = 'https://graph.threads.net/v1.0';
@@ -30,36 +31,23 @@ const TIKTOK_SCOPES = 'user.info.basic,user.info.profile,user.info.stats,video.l
 const TIKTOK_MEDIA_PREFIX = 'https://bjosfnqccskcmgzk.public.blob.vercel-storage.com/tiktok/';
 const SESSION_DAYS = 30;
 
+// Only the account and Page that requested an upload can send it to TikTok.
+function uploadKey(user, openId, url) {
+    const binding = JSON.stringify([user.id, user.selected, openId, url]);
+    return 'aurora:upload:' + crypto.createHash('sha256').update(binding).digest('hex');
+}
+
 // ---------- crypto helpers ----------
-const key = () => crypto.createHash('sha256').update(String(SESSION_SECRET)).digest();
-function seal(value) {
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', key(), iv);
-    const data = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
-    return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
-}
-function unseal(text) {
-    try {
-        const raw = Buffer.from(text, 'base64');
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key(), raw.subarray(0, 12));
-        decipher.setAuthTag(raw.subarray(12, 28));
-        return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
-    } catch {
-        return null;
-    }
-}
 function sign(uid) {
     const exp = Date.now() + SESSION_DAYS * 86400e3;
     const body = `${uid}.${exp}`;
     return `${body}.${crypto.createHmac('sha256', key()).update(body).digest('hex')}`;
 }
 function sessionUser(req) {
-    const cookie = (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(COOKIE + '='));
-    if (!cookie) return null;
-    const [uid, exp, mac] = decodeURIComponent(cookie.slice(COOKIE.length + 1)).split('.');
+    const [uid, exp, mac] = cookieValue(req.headers.cookie, COOKIE).split('.');
     if (!uid || !exp || !mac || Number(exp) < Date.now()) return null;
     const good = crypto.createHmac('sha256', key()).update(`${uid}.${exp}`).digest('hex');
-    return mac.length === good.length && crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(good)) ? uid : null;
+    return same(mac, good) ? uid : null;
 }
 function setSession(res, uid) {
     const value = uid ? encodeURIComponent(sign(uid)) : '';
@@ -111,14 +99,14 @@ async function threadsOf(user) {
     const profile = threadsProfile(user);
     if (!profile) return null;
     const stored = await kv.get(`aurora:threads:${profile.id}`);
-    const t = stored?.data ? unseal(stored.data) : null;
+    const t = ownedBy(stored, user.id) && stored.data ? unseal(stored.data) : null;
     // Long-lived tokens last 60 days; refresh them when fewer than 7 days are left.
     if (t && t.expires - Date.now() < 7 * 86400e3) {
         const fresh = await threadsGraph('../refresh_access_token', t.token, { params: { grant_type: 'th_refresh_token' } }).catch(() => null);
         if (fresh?.access_token) {
             t.token = fresh.access_token;
             t.expires = Date.now() + (fresh.expires_in || 5184000) * 1000;
-            await kv.set(`aurora:threads:${t.id}`, { uid: stored.uid, data: seal(t) });
+            if (!await changeGrant(`aurora:threads:${profile.id}`, user.id, stored.data, seal(t))) return null;
         }
     }
     return t;
@@ -179,13 +167,13 @@ async function tiktokOf(user) {
     const profile = tiktokProfile(user);
     if (!profile) return null;
     const stored = await kv.get(`aurora:tiktok:${profile.openId}`);
-    const t = stored ? unseal(stored.data) : null;
+    const t = ownedBy(stored, user.id) && stored.data ? unseal(stored.data) : null;
     if (!t) return null;
     if (t.accessExp < Date.now() + 120e3) {
         if (t.refreshExp < Date.now()) return null;
         const fresh = await tiktokToken({ grant_type: 'refresh_token', refresh_token: t.refresh });
         Object.assign(t, { access: fresh.access_token, accessExp: Date.now() + fresh.expires_in * 1000, refresh: fresh.refresh_token, refreshExp: Date.now() + fresh.refresh_expires_in * 1000, scope: fresh.scope });
-        await kv.set(`aurora:tiktok:${t.openId}`, { uid: stored.uid, data: seal(t) });
+        if (!await changeGrant(`aurora:tiktok:${profile.openId}`, user.id, stored.data, seal(t))) return null;
     }
     return t;
 }
@@ -193,19 +181,7 @@ function mustTiktok(t) {
     if (!t) throw Object.assign(new Error('Connect TikTok in Settings first.'), { status: 409 });
     return t;
 }
-// Videos left in the store (a draft never sent, or TikTok never pulled it) are removed after 24 hours.
-async function tiktokCleanup() {
-    const { blobs } = await blobList({ prefix: 'tiktok/', limit: 100 }).catch(() => ({ blobs: [] }));
-    const old = blobs.filter((b) => Date.now() - new Date(b.uploadedAt).getTime() > 86400e3).map((b) => b.url);
-    if (old.length) await blobDel(old).catch(() => {});
-}
-
 // ---------- storage ----------
-const userKey = (uid) => `aurora:user:${uid}`;
-async function loadUser(uid) {
-    const sealed = await kv.get(userKey(uid));
-    return sealed ? unseal(sealed) : null;
-}
 async function saveUser(uid, user) {
     await kv.set(userKey(uid), seal(user));
     for (const page of user.pages || []) {
@@ -565,19 +541,18 @@ const actions = {
     },
 
     // ---------- Threads (separate Meta app, Threads Login) ----------
-    // Start Threads Login: the state is signed with the session so the callback knows which Aurora user it belongs to.
-    async threadsConnect(req, res, uid) {
-        const exp = Date.now() + 15 * 60e3;
-        const state = `${uid}.${exp}.${crypto.createHmac('sha256', key()).update(`threads.${uid}.${exp}`).digest('hex')}`;
+    // Bind the one-time callback to this session and Page.
+    async threadsConnect(req, res, uid, user) {
+        const state = await startLink(kv, 'threads', uid, user.selected, cookieValue(req.headers.cookie, COOKIE));
         const url = `https://threads.net/oauth/authorize?${new URLSearchParams({ client_id: THREADS_APP_ID, redirect_uri: THREADS_REDIRECT, scope: THREADS_SCOPES, response_type: 'code', state })}`;
         res.writeHead(302, { Location: url }).end();
     },
     // Public: Threads sends the person back here with a code.
     async threadsCallback(req, res) {
         const back = (q) => res.writeHead(302, { Location: `/app?${q}` }).end();
-        const [uid, exp, mac] = String(req.query.state || '').split('.');
-        const good = uid && exp && Number(exp) > Date.now() && crypto.createHmac('sha256', key()).update(`threads.${uid}.${exp}`).digest('hex') === mac;
-        if (!good || sessionUser(req) !== uid) return back('threads=error');
+        const uid = sessionUser(req);
+        const account = uid && await loadUser(uid);
+        if (!account || !await finishLink(kv, 'threads', uid, account.selected, cookieValue(req.headers.cookie, COOKIE), req.query.state)) return back('threads=error');
         if (!req.query.code) return back('threads=cancelled');
         const form = new URLSearchParams({ client_id: THREADS_APP_ID, client_secret: THREADS_APP_SECRET, grant_type: 'authorization_code', redirect_uri: THREADS_REDIRECT, code: String(req.query.code).replace(/#_$/, '') });
         const short = await (await fetch('https://graph.threads.net/oauth/access_token', { method: 'POST', body: form })).json();
@@ -586,7 +561,7 @@ const actions = {
         const token = long.access_token || short.access_token;
         const me = await threadsGraph('me', token, { params: { fields: 'id,username,threads_profile_picture_url' } });
         const user = await loadUser(uid);
-        if (!user) return back('threads=error');
+        if (!user || user.selected !== account.selected) return back('threads=error');
         const profile = { id: me.id, username: me.username, picture: me.threads_profile_picture_url || null };
         await kv.set(`aurora:threads:${me.id}`, { uid, data: seal({ ...profile, token, expires: Date.now() + (long.expires_in || 3600) * 1000 }) });
         user.threadsByPage = { ...(user.threadsByPage || {}), ...(user.selected ? { [user.selected]: profile } : {}) };
@@ -596,7 +571,7 @@ const actions = {
     },
     async threadsDisconnect(req, res, uid, user) {
         const profile = threadsProfile(user);
-        if (profile) await kv.del(`aurora:threads:${profile.id}`);
+        if (profile) await changeGrant(`aurora:threads:${profile.id}`, uid);
         if (user.threadsByPage && user.selected) delete user.threadsByPage[user.selected];
         if (profile && user.threads?.id === profile.id) delete user.threads;
         await saveUser(uid, user);
@@ -650,27 +625,26 @@ const actions = {
     },
 
     // ---------- TikTok (Login Kit, Display data, Upload to TikTok) ----------
-    // Start TikTok Login Kit for the chosen Page. The state is signed with the session (CSRF check in the callback).
+    // Start TikTok Login Kit for the chosen Page. The callback consumes a single-use state tied to this session and Page.
     async tiktokConnect(req, res, uid, user) {
         if (!TIKTOK_KEY || !TIKTOK_SECRET) throw Object.assign(new Error('TikTok is not configured yet.'), { status: 500 });
         if (!user.selected) { res.writeHead(302, { Location: '/app?tiktok=page' }).end(); return; }
-        const exp = Date.now() + 15 * 60e3;
-        const state = `${uid}.${exp}.${crypto.createHmac('sha256', key()).update(`tiktok.${uid}.${exp}`).digest('hex')}`;
+        const state = await startLink(kv, 'tiktok', uid, user.selected, cookieValue(req.headers.cookie, COOKIE));
         const url = `https://www.tiktok.com/v2/auth/authorize/?${new URLSearchParams({ client_key: TIKTOK_KEY, scope: TIKTOK_SCOPES, response_type: 'code', redirect_uri: TIKTOK_REDIRECT, state, disable_auto_auth: '1' })}`;
         res.writeHead(302, { Location: url }).end();
     },
     // Public: TikTok sends the person back here (https://www.aurofa.com/api/tiktok-callback, a rewrite to this action).
     async tiktokCallback(req, res) {
         const back = (q) => res.writeHead(302, { Location: `/app?${q}` }).end();
-        const [uid, exp, mac] = String(req.query.state || '').split('.');
-        const good = uid && exp && mac && Number(exp) > Date.now() && crypto.createHmac('sha256', key()).update(`tiktok.${uid}.${exp}`).digest('hex') === mac;
-        if (!good || sessionUser(req) !== uid) return back('tiktok=error');
+        const uid = sessionUser(req);
+        const account = uid && await loadUser(uid);
+        if (!account || !await finishLink(kv, 'tiktok', uid, account.selected, cookieValue(req.headers.cookie, COOKIE), req.query.state)) return back('tiktok=error');
         if (req.query.error || !req.query.code) return back('tiktok=cancelled');
         const tok = await tiktokToken({ code: String(req.query.code), grant_type: 'authorization_code', redirect_uri: TIKTOK_REDIRECT }).catch(() => null);
         if (!tok) return back('tiktok=error');
         const me = await tiktokCall('user/info/', tok.access_token, { query: { fields: 'open_id,avatar_url,display_name,username' } }).then((d) => d.user || {}).catch(() => ({}));
         const user = await loadUser(uid);
-        if (!user?.selected) return back('tiktok=error');
+        if (!user?.selected || user.selected !== account.selected) return back('tiktok=error');
         const profile = { openId: tok.open_id, username: me.username || null, name: me.display_name || null, picture: me.avatar_url || null };
         await kv.set(`aurora:tiktok:${tok.open_id}`, { uid, data: seal({ ...profile, access: tok.access_token, accessExp: Date.now() + tok.expires_in * 1000, refresh: tok.refresh_token, refreshExp: Date.now() + tok.refresh_expires_in * 1000, scope: tok.scope }) });
         user.tiktokByPage = { ...(user.tiktokByPage || {}), [user.selected]: profile };
@@ -682,10 +656,11 @@ const actions = {
         const profile = tiktokProfile(user);
         if (profile) {
             const t = await tiktokOf(user).catch(() => null);
-            if (t) await fetch(`${TIKTOK_API}/oauth/revoke/`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: TIKTOK_KEY, client_secret: TIKTOK_SECRET, token: t.access }) }).catch(() => {});
-            await kv.del(`aurora:tiktok:${profile.openId}`);
+            const revoked = t && await fetch(`${TIKTOK_API}/oauth/revoke/`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: TIKTOK_KEY, client_secret: TIKTOK_SECRET, token: t.access }), signal: AbortSignal.timeout(5000) }).then(response => response.ok).catch(() => false);
+            await changeGrant(`aurora:tiktok:${profile.openId}`, uid);
             delete user.tiktokByPage[user.selected];
             await saveUser(uid, user);
+            if (!revoked) return { ...publicUser(user), revokePending: true };
         }
         return publicUser(user);
     },
@@ -709,13 +684,15 @@ const actions = {
     // A short-lived token that lets the browser put one video straight into Aurora's Blob store (videos are too big
     // to pass through this function). Only under tiktok/, only video types, at most 1 GB.
     async tiktokUploadToken(req, res, uid, user) {
-        mustTiktok(tiktokProfile(user) && {});
-        const name = String(req.body?.name || 'video.mp4').replace(/[^\w.-]/g, '_').slice(-60);
-        const pathname = `tiktok/${crypto.randomBytes(12).toString('hex')}-${name}`;
+        const t = mustTiktok(await tiktokOf(user));
+        const extension = String(req.body?.name || '').match(/\.(mp4|mov|webm)$/i)?.[1].toLowerCase() || 'mp4';
+        const filename = crypto.randomBytes(24).toString('hex') + '.' + extension;
+        const pathname = 'tiktok/' + filename;
         const clientToken = await generateClientTokenFromReadWriteToken({
             pathname, allowedContentTypes: ['video/mp4', 'video/quicktime', 'video/webm'], maximumSizeInBytes: 1024 * 1024 * 1024,
             validUntil: Date.now() + 30 * 60e3, addRandomSuffix: false,
         });
+        await kv.set(uploadKey(user, t.openId, TIKTOK_MEDIA_PREFIX + filename), 'ready', { ex: 3600 });
         return { pathname, clientToken };
     },
     // Send the uploaded video to the creator's TikTok inbox (video.upload, PULL_FROM_URL from the verified prefix).
@@ -723,8 +700,7 @@ const actions = {
     async tiktokSend(req, res, uid, user) {
         const t = mustTiktok(await tiktokOf(user));
         const url = String(req.body?.url || '');
-        if (!url.startsWith(TIKTOK_MEDIA_PREFIX)) throw Object.assign(new Error('Upload the video first.'), { status: 400 });
-        tiktokCleanup();
+        if (!url.startsWith(TIKTOK_MEDIA_PREFIX) || await kv.getdel(uploadKey(user, t.openId, url)) !== 'ready') throw Object.assign(new Error('Upload the video first.'), { status: 400 });
         const data = await tiktokCall('post/publish/inbox/video/init/', t.access, { method: 'POST', body: { source_info: { source: 'PULL_FROM_URL', video_url: url } } });
         await kv.set(`aurora:ttpub:${data.publish_id}`, url, { ex: 86400 });
         return { id: data.publish_id };
@@ -738,7 +714,14 @@ const actions = {
         const data = await tiktokCall('post/publish/status/fetch/', t.access, { method: 'POST', body: { publish_id: id } });
         if (['SEND_TO_USER_INBOX', 'PUBLISH_COMPLETE', 'FAILED'].includes(data.status)) {
             const url = await kv.get(`aurora:ttpub:${id}`);
-            if (url) { await blobDel(String(url)).catch(() => {}); await kv.del(`aurora:ttpub:${id}`); }
+            if (typeof url === 'string' && url.startsWith(TIKTOK_MEDIA_PREFIX)) {
+                try {
+                    await blobDel(url);
+                    await kv.del(`aurora:ttpub:${id}`);
+                } catch {
+                    console.error('Aurora TikTok video deletion deferred to scheduled cleanup');
+                }
+            }
         }
         return { status: data.status, reason: data.fail_reason || null };
     },
@@ -779,12 +762,7 @@ const actions = {
 
     // Remove everything Aurora keeps for this user (same as the data deletion callback).
     async deleteData(req, res, uid, user) {
-        for (const page of user.pages || []) {
-            await kv.del(`aurora:page:${page.id}`, `aurora:events:${page.id}`, hiddenKey(page), ...(page.ig ? [`aurora:ig:${page.ig.id}`] : []));
-        }
-        for (const t of [user.threads, ...Object.values(user.threadsByPage || {})].filter(Boolean)) await kv.del(`aurora:threads:${t.id}`);
-        for (const t of Object.values(user.tiktokByPage || {})) await kv.del(`aurora:tiktok:${t.openId}`);
-        await kv.del(userKey(uid));
+        await eraseAccount(uid, user);
         setSession(res, null);
         return { ok: true };
     },
@@ -816,7 +794,6 @@ async function instagramConversations(page) {
 
 // Instagram leaves a hidden comment out of its media's comments, so nobody could show it again. Aurora remembers the ids
 // (only the ids) of the comments hidden here and reads them one by one.
-const hiddenKey = (page) => `aurora:hidden:${page.id}`;
 async function hiddenInstagramComments(page) {
     const ids = ((await kv.smembers(hiddenKey(page))) || []).slice(0, 30);
     const found = await Promise.all(ids.map((id) => graph(String(id), page.token, {
@@ -877,12 +854,13 @@ function series(result) {
 export default async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     const name = String(req.query.a || '');
-    const action = actions[name];
+    const action = Object.hasOwn(actions, name) ? actions[name] : null;
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback';
     const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
+    if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {
         if (open) { const out = await action(req, res); return res.writableEnded ? undefined : res.json(out); }
         const uid = sessionUser(req);
@@ -891,6 +869,7 @@ export default async function handler(req, res) {
         const out = await action(req, res, uid, user);
         return res.writableEnded ? undefined : res.json(out);
     } catch (error) {
-        return res.status(error.status || 500).json({ error: error.message || 'Something went wrong' });
+        const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
+        return res.status(status).json({ error: status === 500 ? 'Service unavailable. Please try again.' : error.message });
     }
 }

@@ -491,7 +491,13 @@
           }
           if (t.id === 'tt-disconnect') {
                if (!confirm('Disconnect TikTok? Aurora removes its access at TikTok and forgets this account.')) return;
-               try { setUser(await api('tiktokDisconnect', { method: 'POST' })); toast('TikTok disconnected'); } catch (e) { toast(e.message, true); } return;
+               try {
+                    const result = await api('tiktokDisconnect', { method: 'POST' });
+                    setUser(result);
+                    if (result.revokePending) alert('Disconnected locally. Please remove Aurora from connected apps in TikTok to confirm revocation.');
+                    else toast('TikTok disconnected');
+               } catch (e) { toast(e.message, true); }
+               return;
           }
           if (t.id === 'tt-more') return loadTiktokVideos(t.dataset.cursor);
           if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }

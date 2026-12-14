@@ -1,6 +1,8 @@
 // Aurora AI Agent webhooks (Meta app 1211180407761002): Page (Messenger, feed) and Instagram (messages, comments)
 // events for the Pages businesses connected in /app, kept as a short list per Page so the inbox shows them live.
 // ?deletion=1 is Meta's data deletion callback (signed_request): everything Aurora keeps for that user is removed.
+import { same } from './_security.js';
+import { eraseAccount, loadUser } from './_accounts.js';
 import { kv } from '@vercel/kv';
 import crypto from 'node:crypto';
 
@@ -17,14 +19,14 @@ async function rawBody(req) {
 function validSignature(raw, header) {
     if (!APP_SECRET || !header?.startsWith('sha256=')) return false;
     const good = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex');
-    return good.length === header.length && crypto.timingSafeEqual(Buffer.from(good), Buffer.from(header));
+    return same(header, good);
 }
 
 function parseSignedRequest(signed, secret = APP_SECRET) {
     const [sig, payload] = String(signed || '').split('.');
-    if (!sig || !payload) return null;
+    if (!secret || !sig || !payload) return null;
     const expected = crypto.createHmac('sha256', String(secret)).update(payload).digest('base64url');
-    if (expected !== sig) return null;
+    if (!same(sig, expected)) return null;
     return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
 }
 
@@ -35,6 +37,7 @@ async function remember(pageId, event) {
 }
 
 export default async function handler(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'GET') {
         const ok = req.query['hub.mode'] === 'subscribe' && VERIFY_TOKEN && req.query['hub.verify_token'] === VERIFY_TOKEN;
         return ok ? res.status(200).send(req.query['hub.challenge']) : res.status(403).send('Forbidden');
@@ -61,7 +64,9 @@ export default async function handler(req, res) {
         if (!data?.user_id) return res.status(400).json({ error: 'Invalid signed_request' });
         const code = crypto.randomBytes(8).toString('hex');
         // The user id Meta sends is app-scoped: the same id /app stored the user under.
-        await kv.del(`aurora:user:${data.user_id}`);
+        const uid = String(data.user_id);
+        const account = await loadUser(uid);
+        if (account) await eraseAccount(uid, account);
         await kv.set(`aurora:deletion:${code}`, { user: data.user_id, at: new Date().toISOString() }, { ex: 60 * 60 * 24 * 90 });
         return res.json({ url: `https://www.aurofa.com/data-deletion?code=${code}`, confirmation_code: code });
     }

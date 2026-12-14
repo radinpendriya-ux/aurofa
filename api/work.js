@@ -1,3 +1,4 @@
+import { allowedWrite, same, cookieValue } from './_security.js';
 // Aurora Work: projects, tasks and a calendar for any Google account, with an AI assistant (OpenAI) that can act on them.
 // One serverless function, routed by ?a=. People sign in with Google; Aurora keeps its own task list ("Aurora - Tasks")
 // in Google Tasks and its own calendar ("Aurora") in Google Calendar, and never reads the person's other lists or
@@ -40,10 +41,8 @@ function unseal(text) {
     }
 }
 const mac = (body) => crypto.createHmac('sha256', key()).update(body).digest('hex');
-const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 function readCookie(req, name) {
-    const c = (req.headers.cookie || '').split(/;\s*/).find((v) => v.startsWith(name + '='));
-    return c ? decodeURIComponent(c.slice(name.length + 1)) : '';
+    return cookieValue(req.headers.cookie, name);
 }
 function sessionUid(req) {
     const [uid, exp, sig] = readCookie(req, COOKIE).split('.');
@@ -759,11 +758,12 @@ const actions = {
 export default async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     const name = String(req.query.a || '');
-    const action = actions[name];
+    const action = Object.hasOwn(actions, name) ? actions[name] : null;
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!SECRET) return res.status(500).json({ error: 'Session secret is not set' });
     const reads = ['login', 'callback', 'me', 'tasks', 'events', 'projects', 'project', 'ytConnect', 'ytCallback', 'ytOverview', 'ytVideos', 'ytComments'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
+    if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {
         if (name === 'login' || name === 'callback' || name === 'logout' || name === 'ytCallback') {
             const out = await action(req, res);
@@ -777,6 +777,7 @@ export default async function handler(req, res) {
     } catch (error) {
         if (name === 'callback') return res.redirect(302, '/work?google=error');
         if (name === 'ytCallback') return res.redirect(302, '/work?youtube=error#youtube');
-        return res.status(error.status && error.status < 600 ? error.status : 500).json({ error: error.message || 'Something went wrong' });
+        const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
+        return res.status(status).json({ error: status === 500 ? 'Service unavailable. Please try again.' : error.message });
     }
 }
