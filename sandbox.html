@@ -1,0 +1,30 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Sandbox pembayaran · Aurora</title>
+<link rel="stylesheet" href="/assets/desk.css">
+<main><div class="box"><a href="/app">← Akun pemilik Aurora</a>
+<h2>Simulasi Midtrans · Rp10.000</h2>
+<p>Khusus pemilik. Gunakan simulator Midtrans. Jangan membayar dengan rekening atau aplikasi uang elektronik asli.</p>
+<p id="info" role="status"></p>
+<button id="create" hidden>Buat simulasi</button> <a id="checkout" hidden target="_blank" rel="noreferrer">Buka Snap Sandbox ↗</a>
+<button id="status" hidden>Periksa status</button></div></main>
+<script>
+const el=id=>document.getElementById(id);
+async function run(op){
+    if(op==='create'&&!confirm('Buat satu simulasi Sandbox Rp10.000?'))return;
+    el('create').hidden=el('status').hidden=el('checkout').hidden=true;
+    try{
+        const result=await fetch('/api/aurora?a=sandbox',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,confirm:op==='create'})});
+        if(!result.ok)throw Error();
+        const order=await result.json();
+        el('info').textContent=order.id?order.id+' · '+order.state:'Belum ada simulasi dalam 24 jam terakhir.';
+        el('create').hidden=!!order.id;
+        el('status').hidden=!order.id;
+        if(order.url?.startsWith('https://app.sandbox.midtrans.com/snap/')){
+            el('checkout').href=order.url;el('checkout').hidden=false;
+        }
+    }catch{el('info').textContent='Periksa sesi pemilik dan konfigurasi Sandbox. Muat ulang untuk melihat status terakhir.';}
+}
+el('create').onclick=()=>run('create');
+el('status').onclick=()=>run('status');
+run('load');
+</script></html>

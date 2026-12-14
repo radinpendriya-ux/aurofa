@@ -1,3 +1,4 @@
+import { sandbox } from './_midtrans.js';
 import { desk } from './_desk.js';
 // Aurora AI Agent: inbox for Facebook Pages and Instagram professional accounts (PT Aurora Teknologi Nusantara).
 // One serverless function, routed by ?a=. A business signs in with Facebook Login for Business, picks one Page (and
@@ -196,6 +197,9 @@ function currentPage(user) {
 
 // ---------- actions ----------
 const actions = {
+    async sandbox(req, res, uid) {
+        return sandbox({owner:isOwner(uid),uid,body:req.body||{},kv,key:process.env.MIDTRANS_SANDBOX_SERVER_KEY});
+    },
     async desk(req, res, uid, user) {
         return desk(req.body || {}, uid, user, mustPage(user), {actions, graph, isOwner, threadsProfile});
     },
