@@ -23,3 +23,12 @@ body.auth{min-height:100vh;margin:0;display:grid;align-items:center;background:l
 @media(max-width:1150px){body.auth{background:#faf9f4}.auth main{margin:auto}}
 .legal,footer{overflow-wrap:anywhere}
 @media(max-width:520px){.legal{padding:18px}.legal ul{padding-left:18px}}
+:root{--brand:#174edf;--ink:#0a1c47;--mute:#50627c;--bg:white;--line:#dee5f1}
+.brand,.logo,h1,h2{font-family:inherit;font-weight:700}
+.brand:before,.logo:before{width:38px;height:32px;background:url(aurora-brand.jpg) center 37%/178% auto no-repeat;border-radius:0;mix-blend-mode:multiply}
+.hero,.intro{background:#0b2052}.kicker{color:#9cdaff}
+.offers b,.session b,.offers span,.auth a{color:var(--brand)}
+footer{background:#f2f6ff}
+body.auth{background:linear-gradient(125deg,#fff,#edf4ff 56%,#b3d3ff)}
+.auth main{margin:32px auto}.auth .box{padding:clamp(20px,5vw,40px);border-radius:18px;background:white;box-shadow:0 14px 70px #163f8414}
+button.primary{background:var(--brand)}
