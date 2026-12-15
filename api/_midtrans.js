@@ -49,7 +49,8 @@ export function payConfig(env=process.env){
 const auth=key=>({Authorization:'Basic '+Buffer.from(key+':').toString('base64'),Accept:'application/json','Content-Type':'application/json'});
 export async function snapCheckout({orderId,amount,item,email},config=payConfig(),request=fetch){
     if(!config) throw Object.assign(Error('Pembayaran online belum tersedia.'),{status:503});
-    const res=await request(config.snap+'/snap/v1/transactions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:auth(config.key),body:JSON.stringify({
+    const headers={...auth(config.key),'X-Override-Notification':'https://www.aurofa.com/api/midtrans-notify'};
+    const res=await request(config.snap+'/snap/v1/transactions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers,body:JSON.stringify({
         transaction_details:{order_id:orderId,gross_amount:amount},
         item_details:[{id:item.id,name:item.name.slice(0,50),quantity:1,price:amount}],
         customer_details:{email},
