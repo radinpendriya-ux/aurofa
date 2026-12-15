@@ -33,6 +33,11 @@ const TIKTOK_SCOPES = 'user.info.basic,user.info.profile,user.info.stats,video.l
 // Videos for TikTok wait in Aurora's Vercel Blob store (a URL prefix verified in the TikTok app) until TikTok pulls them.
 const TIKTOK_MEDIA_PREFIX = 'https://bjosfnqccskcmgzk.public.blob.vercel-storage.com/tiktok/';
 const SESSION_DAYS = 30;
+// Google Ads API (Google Cloud project aurora-ads-517802, Explorer access; developer tokens are gone, the OAuth client's
+// project decides access). AURORA_GADS_LOGIN_CUSTOMER = Aurora's manager account (MCC) id, used for client accounts.
+const GADS_API = 'https://googleads.googleapis.com/v26';
+const GADS_REDIRECT = 'https://www.aurofa.com/api/google-ads-callback';
+const gadsKey = (uid) => `aurora:gads:${uid}`;
 
 // Only the account and Page that requested an upload can send it to TikTok.
 function uploadKey(user, openId, url) {
@@ -598,6 +603,69 @@ const actions = {
         return { id, dailyBudget: Math.round(amount * offset) / offset };
     },
 
+    // ---------- Google Ads (scope adwords, read-only reports) ----------
+    async googleAdsConnect(req, res, uid, user) {
+        if (!process.env.AURORA_GADS_CLIENT_ID) return res.writeHead(302, { Location: '/app?googleads=off' }).end();
+        const state = await startLink(kv, 'gads', uid, user.selected, cookieValue(req.headers.cookie, COOKIE));
+        res.writeHead(302, { Location: `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: process.env.AURORA_GADS_CLIENT_ID, redirect_uri: GADS_REDIRECT, response_type: 'code', scope: 'https://www.googleapis.com/auth/adwords', access_type: 'offline', prompt: 'consent', state })}` }).end();
+    },
+    async googleAdsCallback(req, res) {
+        const back = (q) => res.writeHead(302, { Location: `/app?${q}` }).end();
+        const uid = sessionUser(req);
+        const account = uid && await loadUser(uid);
+        if (!account || !await finishLink(kv, 'gads', uid, account.selected, cookieValue(req.headers.cookie, COOKIE), req.query.state)) return back('googleads=error');
+        if (!req.query.code) return back('googleads=cancelled');
+        const tok = await (await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ code: String(req.query.code), client_id: process.env.AURORA_GADS_CLIENT_ID, client_secret: process.env.AURORA_GADS_CLIENT_SECRET, redirect_uri: GADS_REDIRECT, grant_type: 'authorization_code' }) })).json();
+        if (!tok.refresh_token) return back('googleads=error');
+        await kv.set(gadsKey(uid), seal({ refresh: tok.refresh_token, at: Date.now() }));
+        return back('googleads=connected');
+    },
+    async googleAdsDisconnect(req, res, uid) {
+        const stored = await kv.get(gadsKey(uid));
+        const grant = stored && unseal(stored);
+        if (grant?.refresh) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(grant.refresh)}`, { method: 'POST' }).catch(() => {});
+        await kv.del(gadsKey(uid));
+        return { connected: false };
+    },
+    // The Google Ads accounts this person can open (directly or under Aurora's manager account) and, for one of them,
+    // cost, clicks and conversions per campaign over 7 / 28 / 90 days.
+    async googleAdsReport(req, res, uid) {
+        const stored = await kv.get(gadsKey(uid));
+        const grant = stored && unseal(stored);
+        if (!grant?.refresh) return { connected: false };
+        const auth = await (await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ client_id: process.env.AURORA_GADS_CLIENT_ID, client_secret: process.env.AURORA_GADS_CLIENT_SECRET, refresh_token: grant.refresh, grant_type: 'refresh_token' }) })).json();
+        if (!auth.access_token) return { connected: false, error: 'Google Ads access ended. Connect again.' };
+        const call = async (path, { body, login } = {}) => {
+            const r = await fetch(`${GADS_API}/${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${auth.access_token}`, 'Content-Type': 'application/json', ...(login ? { 'login-customer-id': login } : {}) }, body: body ? JSON.stringify(body) : undefined });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw Object.assign(new Error((Array.isArray(data) ? data[0] : data)?.error?.message || `Google Ads ${r.status}`), { status: 400 });
+            return data;
+        };
+        const mcc = String(process.env.AURORA_GADS_LOGIN_CUSTOMER || '').replace(/\D/g, '');
+        const direct = ((await call('customers:listAccessibleCustomers')).resourceNames || []).map((n) => n.split('/')[1]);
+        const rows = (stream) => (Array.isArray(stream) ? stream : [stream]).flatMap((b) => b.results || []);
+        const accounts = new Map();
+        for (const id of direct.slice(0, 20)) {
+            const info = rows(await call(`customers/${id}/googleAds:searchStream`, { body: { query: 'SELECT customer.id, customer.descriptive_name, customer.currency_code, customer.manager, customer.status FROM customer' } }).catch(() => []))[0]?.customer;
+            if (info) accounts.set(String(info.id), { id: String(info.id), name: info.descriptiveName || String(info.id), currency: info.currencyCode, manager: !!info.manager, status: info.status, login: null });
+        }
+        if (mcc && accounts.has(mcc)) {
+            const kids = rows(await call(`customers/${mcc}/googleAds:searchStream`, { login: mcc, body: { query: 'SELECT customer_client.id, customer_client.descriptive_name, customer_client.currency_code, customer_client.manager, customer_client.status FROM customer_client WHERE customer_client.level = 1' } }).catch(() => []));
+            for (const k of kids) { const c = k.customerClient; accounts.set(String(c.id), { id: String(c.id), name: c.descriptiveName || String(c.id), currency: c.currencyCode, manager: !!c.manager, status: c.status, login: mcc }); }
+        }
+        const list = [...accounts.values()];
+        const chosen = list.find((a) => a.id === String(req.query.customer || '').replace(/\D/g, '')) || list.find((a) => !a.manager);
+        if (!chosen) return { connected: true, accounts: list, report: null };
+        const days = [7, 28, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 28;
+        const during = days === 7 ? 'LAST_7_DAYS' : days === 28 ? 'LAST_30_DAYS' : null;
+        const since = new Date(Date.now() - days * 86400e3).toISOString().slice(0, 10), until = new Date().toISOString().slice(0, 10);
+        const where = during ? `segments.date DURING ${during}` : `segments.date BETWEEN '${since}' AND '${until}'`;
+        const campaigns = rows(await call(`customers/${chosen.id}/googleAds:searchStream`, { login: chosen.login, body: { query: `SELECT campaign.id, campaign.name, campaign.status, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value FROM campaign WHERE ${where}` } }));
+        const out = campaigns.map((r) => ({ id: r.campaign.id, name: r.campaign.name, status: r.campaign.status, cost: Number(r.metrics?.costMicros || 0) / 1e6, impressions: Number(r.metrics?.impressions || 0), clicks: Number(r.metrics?.clicks || 0), conversions: Number(r.metrics?.conversions || 0), value: Number(r.metrics?.conversionsValue || 0) }));
+        const total = out.reduce((t, c) => ({ cost: t.cost + c.cost, impressions: t.impressions + c.impressions, clicks: t.clicks + c.clicks, conversions: t.conversions + c.conversions, value: t.value + c.value }), { cost: 0, impressions: 0, clicks: 0, conversions: 0, value: 0 });
+        return { connected: true, accounts: list, report: { account: chosen, days, total, campaigns: out } };
+    },
+
     // ---------- Threads (separate Meta app, Threads Login) ----------
     // Bind the one-time callback to this session and Page.
     async threadsConnect(req, res, uid, user) {
@@ -934,8 +1002,8 @@ export default async function handler(req, res) {
     const action = Object.hasOwn(actions, name) ? actions[name] : null;
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
-    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos', 'adAccounts', 'adReport'];
+    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback' || name === 'googleAdsCallback';
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos', 'adAccounts', 'adReport', 'googleAdsConnect', 'googleAdsCallback', 'googleAdsReport'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {

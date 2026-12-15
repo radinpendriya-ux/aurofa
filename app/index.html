@@ -147,6 +147,11 @@ Continue with Facebook</button>
 <p class="muted" style="margin:0 0 12px">Facebook and Instagram ads of the ad accounts you shared with Aurora: what they cost and what they brought in. Pause, resume or change a campaign's daily budget here; build new ads in Ads Manager.</p>
 <div class="grid" id="ad-total"></div>
 <div class="panel" id="ad-campaigns" style="margin-top:14px;overflow-x:auto"></div>
+<div class="row" style="justify-content:space-between;margin:28px 0 6px;flex-wrap:wrap"><h3 style="margin:0">Google Ads</h3>
+<div class="row"><select id="gads-account" aria-label="Google Ads account" hidden></select><a class="btn small" id="gads-connect" href="/api/aurora?a=googleAdsConnect">Connect Google Ads</a><button class="btn ghost small" id="gads-disconnect" hidden>Disconnect</button></div></div>
+<p class="muted" style="margin:0 0 12px">Search, YouTube and Shopping campaigns of the Google Ads accounts you open with Google, including the client accounts under Aurora's manager account. Read only: change campaigns in Google Ads.</p>
+<div class="grid" id="gads-total"></div>
+<div class="panel" id="gads-campaigns" style="margin-top:14px;overflow-x:auto" hidden></div>
 </section>
 
 <section data-panel="comments" hidden>

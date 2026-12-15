@@ -101,6 +101,10 @@
       "destination": "/api/aurora?a=tiktokCallback"
     },
     {
+      "source": "/api/google-ads-callback",
+      "destination": "/api/aurora?a=googleAdsCallback"
+    },
+    {
       "source": "/api/google-callback",
       "destination": "/api/work?a=callback"
     },

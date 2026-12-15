@@ -217,3 +217,37 @@ test('Meta events from aurofa.com: only known events from our own pages', async 
     assert.equal(metaEvent({ event: 'Purchase', url: 'https://aurofa.com/' }, ctx), null);
     assert.equal(metaEvent({ event: 'PageView', url: 'https://aurofa.com.evil.io/' }, ctx), null);
 });
+
+test('Google Ads: not connected until a refresh token is stored, report reads client accounts through the manager', async () => {
+    const uid = '4343';
+    const key = crypto.createHash('sha256').update('test-session').digest();
+    const body = uid + '.' + (Date.now() + 60000);
+    const cookie = 'aurora_session=' + body + '.' + crypto.createHmac('sha256', key).update(body).digest('hex');
+    records.set('aurora:user:' + uid, seal({ id: uid, token: 'user-token', pages: [] }));
+    const get = (a, query) => aurora({ method: 'GET', headers: { ...headers, cookie }, query: { a, ...query } }, response());
+    Object.assign(process.env, { AURORA_GADS_CLIENT_ID: 'cid', AURORA_GADS_CLIENT_SECRET: 'sec', AURORA_GADS_LOGIN_CUSTOMER: '784-844-1666' });
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        const u = new URL(url); const q = init?.body && typeof init.body === 'string' ? JSON.parse(init.body).query : '';
+        calls.push({ path: u.pathname, login: init?.headers?.['login-customer-id'], q });
+        if (u.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'at' });
+        if (u.pathname.endsWith('listAccessibleCustomers')) return Response.json({ resourceNames: ['customers/7848441666'] });
+        if (q.includes('FROM customer_client')) return Response.json([{ results: [{ customerClient: { id: '6315282476', descriptiveName: 'Syafaa', currencyCode: 'IDR', manager: false, status: 'ENABLED' } }] }]);
+        if (q.includes('FROM customer')) return Response.json([{ results: [{ customer: { id: '7848441666', descriptiveName: 'Aurora Teknologi', currencyCode: 'IDR', manager: true } }] }]);
+        if (q.includes('FROM campaign')) return Response.json([{ results: [{ campaign: { id: '1', name: 'Zamzam', status: 'ENABLED' }, metrics: { costMicros: '25000000000', clicks: '50', impressions: '900', conversions: 5 } }] }]);
+        return Response.json({});
+    };
+    try {
+        assert.equal((await get('googleAdsReport')).data.connected, false);
+        records.set('aurora:gads:' + uid, seal({ refresh: 'rt' }));
+        const r = (await get('googleAdsReport', { days: '7' })).data;
+        assert.equal(r.report.account.id, '6315282476');
+        assert.equal(r.report.total.cost, 25000);
+        assert.equal(r.report.total.clicks, 50);
+        const campaignCall = calls.find((c) => c.q.includes('FROM campaign'));
+        assert.equal(campaignCall.login, '7848441666');
+        assert.match(campaignCall.q, /DURING LAST_7_DAYS/);
+        assert.match(campaignCall.path, /customers\/6315282476\/googleAds:searchStream$/);
+    } finally { globalThis.fetch = originalFetch; }
+});

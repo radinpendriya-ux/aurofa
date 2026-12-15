@@ -366,7 +366,7 @@
                     const accounts = await api('adAccounts');
                     if (!accounts.length) { $('#ad-total').innerHTML = '<p class="muted">No ad account was shared with Aurora. Open Settings, press “Change permissions” and select your ad account.</p>'; $('#ad-campaigns').innerHTML = ''; return; }
                     select.innerHTML = accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.business ? ' · ' + esc(a.business) : ''}${a.active ? '' : ' (inactive)'}</option>`).join('');
-               } catch (e) { $('#ad-total').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; $('#ad-campaigns').innerHTML = ''; return; }
+               } catch (e) { $('#ad-total').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; $('#ad-campaigns').innerHTML = ''; return loadGoogleAds(); }
           }
           return loadAdReport();
      }
@@ -390,6 +390,28 @@
                     <td style="padding-right:16px">${c.status === 'ARCHIVED' || c.status === 'DELETED' ? '' : `<button class="btn small ${c.status === 'ACTIVE' ? 'ghost' : ''}" data-adstatus="${esc(c.id)}" data-to="${c.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'}">${c.status === 'ACTIVE' ? 'Pause' : 'Resume'}</button>`}</td></tr>`).join('')}</table>`
                     : '<p class="muted" style="padding:16px">No campaigns in this ad account yet.</p>';
           } catch (e) { $('#ad-total').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; }
+          return loadGoogleAds();
+     }
+     async function loadGoogleAds() {
+          const select = $('#gads-account'), total = $('#gads-total'), list = $('#gads-campaigns');
+          total.innerHTML = '<p class="muted">Loading…</p>'; list.hidden = true;
+          try {
+               const r = await api('googleAdsReport', { params: { customer: select.value, days: state.adDays } });
+               $('#gads-connect').hidden = r.connected; $('#gads-disconnect').hidden = !r.connected; select.hidden = !r.connected || !r.accounts?.length;
+               if (!r.connected) { total.innerHTML = r.error ? `<p class="notice error">${esc(r.error)}</p>` : ''; return; }
+               select.innerHTML = r.accounts.map((a) => `<option value="${esc(a.id)}" ${a.manager ? 'disabled' : ''}>${esc(a.name)} · ${esc(a.id.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3'))}${a.manager ? ' (manager)' : ''}</option>`).join('');
+               if (!r.report) { total.innerHTML = '<p class="muted">No Google Ads account with campaigns yet. Link a client account to the manager account in Google Ads.</p>'; return; }
+               select.value = r.report.account.id;
+               const cur = r.report.account.currency, t = r.report.total;
+               const card = (title, value, note) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value}</div><p>${note || ''}</p></div>`;
+               total.innerHTML = card('Spent', money(t.cost, cur), `Last ${r.report.days} days`)
+                    + card('Impressions', count(t.impressions), '')
+                    + card('Clicks', count(t.clicks), t.clicks ? `${money(t.cost / t.clicks, cur)} per click` : '')
+                    + card('Conversions', count(Math.round(t.conversions)), t.conversions ? `${money(t.cost / t.conversions, cur)} each${t.value ? ` · ROAS ${(t.value / t.cost).toFixed(2)}×` : ''}` : '');
+               list.hidden = false;
+               list.innerHTML = r.report.campaigns.length ? `<table style="width:100%;border-collapse:collapse;font-size:14px"><tr style="text-align:left"><th style="padding:10px 16px">Campaign</th><th>Status</th><th>Spent</th><th>Clicks</th><th>Conversions</th></tr>${r.report.campaigns.map((c) => `<tr style="border-top:1px solid var(--line)"><td style="padding:10px 16px"><b>${esc(c.name)}</b></td><td><span class="badge ${c.status === 'ENABLED' ? 'ok' : 'warn'}">${esc(String(c.status).toLowerCase())}</span></td><td>${money(c.cost, cur)}</td><td>${count(c.clicks)}</td><td>${count(Math.round(c.conversions))}</td></tr>`).join('')}</table>`
+                    : '<p class="muted" style="padding:16px">No campaigns ran in this period.</p>';
+          } catch (e) { total.innerHTML = `<p class="notice error">${esc(e.message)}</p>`; }
      }
 
      // ---------- comments ----------
@@ -539,6 +561,7 @@
           }
           if (t.id === 'tt-more') return loadTiktokVideos(t.dataset.cursor);
           if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }
+          if (t.id === 'gads-disconnect') { if (!confirm('Disconnect Google Ads from Aurora?')) return; try { await api('googleAdsDisconnect', { method: 'POST' }); $('#gads-account').innerHTML = ''; toast('Google Ads disconnected'); return loadGoogleAds(); } catch (e) { return toast(e.message, true); } }
           if (t.dataset.addays) { state.adDays = Number(t.dataset.addays); return loadAdReport(); }
           if (t.dataset.adstatus) {
                if (t.dataset.to === 'ACTIVE' && !confirm('Resume this campaign? It will start spending again.')) return;
@@ -614,6 +637,7 @@
 
      document.addEventListener('change', (event) => {
           if (event.target.id === 'ad-account') return loadAdReport();
+          if (event.target.id === 'gads-account') return loadGoogleAds();
           if (event.target.id === 'pub-file' && event.target.files[0]) { $('#pub-url').value = ''; $('#pub-preview').src = URL.createObjectURL(event.target.files[0]); $('#pub-preview').hidden = false; }
           if (event.target.id === 'pub-url' && event.target.value) { $('#pub-file').value = ''; $('#pub-preview').src = event.target.value; $('#pub-preview').hidden = false; }
      });
@@ -634,6 +658,8 @@
           }
           const th = new URLSearchParams(location.search).get('threads');
           if (th) { state.view = 'settings'; setTimeout(() => toast({ connected: 'Threads connected', cancelled: 'Threads was not connected', error: 'Threads could not be connected. Try again.' }[th] || th, th !== 'connected'), 800); history.replaceState(null, '', '/app'); }
+          const ga = new URLSearchParams(location.search).get('googleads');
+          if (ga) { state.view = 'ads'; setTimeout(() => toast({ connected: 'Google Ads connected', cancelled: 'Google Ads was not connected', off: 'Google Ads is not set up yet.', error: 'Google Ads could not be connected. Try again.' }[ga] || ga, ga !== 'connected'), 800); history.replaceState(null, '', '/app'); }
           const tt = new URLSearchParams(location.search).get('tiktok');
           if (tt) { state.view = tt === 'connected' ? 'tiktok' : 'settings'; setTimeout(() => toast({ connected: 'TikTok connected', partial: 'TikTok connected without every permission. Reconnect and allow all of them to send videos.', cancelled: 'TikTok was not connected', page: 'Choose a Page first, then connect TikTok.', error: 'TikTok could not be connected. Try again.' }[tt] || tt, tt !== 'connected'), 800); history.replaceState(null, '', '/app'); }
           $('#tt-file').addEventListener('change', pickTiktokVideo);
