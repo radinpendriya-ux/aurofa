@@ -49,7 +49,7 @@
 
      function login() {
           $('#login-error').hidden = true;
-          const options = state.config.configId ? { config_id: state.config.configId } : { scope: 'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,pages_read_user_content,pages_manage_engagement,read_insights,instagram_basic,instagram_manage_messages,instagram_manage_comments,instagram_manage_insights,business_management,pages_manage_posts,instagram_content_publish,pages_manage_ads,leads_retrieval' };
+          const options = state.config.configId ? { config_id: state.config.configId } : { scope: 'pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,pages_read_user_content,pages_manage_engagement,read_insights,instagram_basic,instagram_manage_messages,instagram_manage_comments,instagram_manage_insights,business_management,pages_manage_posts,instagram_content_publish,pages_manage_ads,leads_retrieval,ads_read,ads_management' };
           FB.login((response) => {
                const token = response.authResponse?.accessToken;
                if (!token) {
@@ -100,7 +100,7 @@
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
           if (!page() && view !== 'settings' && view !== 'business') return;
-          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, tiktok: loadTiktok, leads: loadForms, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
+          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, tiktok: loadTiktok, leads: loadForms, ads: loadAds, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
      }
 
      // ---------- inbox ----------
@@ -354,6 +354,44 @@
           }
      }
 
+     // ---------- ads ----------
+     state.adDays = 28;
+     const money = (v, currency) => (v === null || v === undefined ? '–' : Number(v).toLocaleString('id-ID', { style: 'currency', currency: currency || 'IDR', maximumFractionDigits: 0 }));
+     const count = (v) => Number(v || 0).toLocaleString('id-ID');
+     async function loadAds() {
+          const select = $('#ad-account');
+          if (!select.options.length) {
+               $('#ad-total').innerHTML = '<p class="muted">Loading…</p>';
+               try {
+                    const accounts = await api('adAccounts');
+                    if (!accounts.length) { $('#ad-total').innerHTML = '<p class="muted">No ad account was shared with Aurora. Open Settings, press “Change permissions” and select your ad account.</p>'; $('#ad-campaigns').innerHTML = ''; return; }
+                    select.innerHTML = accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.business ? ' · ' + esc(a.business) : ''}${a.active ? '' : ' (inactive)'}</option>`).join('');
+               } catch (e) { $('#ad-total').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; $('#ad-campaigns').innerHTML = ''; return; }
+          }
+          return loadAdReport();
+     }
+     async function loadAdReport() {
+          const account = $('#ad-account').value;
+          $$('[data-addays]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.addays) === state.adDays)));
+          $('#ad-total').innerHTML = '<p class="muted">Loading…</p>'; $('#ad-campaigns').innerHTML = '';
+          try {
+               const r = await api('adReport', { params: { account, days: state.adDays } });
+               const cur = r.account.currency, t = r.total;
+               state.adCurrency = cur;
+               const card = (title, value, note) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value}</div><p>${note || ''}</p></div>`;
+               $('#ad-total').innerHTML = card('Spent', money(t.spend, cur), `Last ${r.days} days`)
+                    + card('People reached', count(t.reach), `${count(t.impressions)} impressions`)
+                    + card('Link clicks', count(t.clicks), t.clicks ? `${money(t.spend / t.clicks, cur)} per click` : '')
+                    + card('WhatsApp / Messenger chats', count(t.chats), t.chats ? `${money(t.spend / t.chats, cur)} per chat` : 'From click-to-message ads')
+                    + card('Leads · orders started', `${count(t.leads)} · ${count(t.checkouts)}`, t.roas ? `ROAS ${t.roas.toFixed(2)}×` : 'Instant forms · orders sent from the website');
+               $('#ad-campaigns').innerHTML = r.campaigns.length ? `<table style="width:100%;border-collapse:collapse;font-size:14px"><tr style="text-align:left"><th style="padding:10px 16px">Campaign</th><th>Delivery</th><th>Spent</th><th>Clicks</th><th>Chats</th><th>Leads</th><th>Daily budget</th><th></th></tr>${r.campaigns.map((c) => `<tr style="border-top:1px solid var(--line)"><td style="padding:10px 16px"><b>${esc(c.name)}</b><br><span class="muted" style="font-size:12px">${esc((c.objective || '').replace('OUTCOME_', '').toLowerCase())}</span></td>
+                    <td><span class="badge ${c.delivery === 'ACTIVE' ? 'ok' : 'warn'}">${esc(c.delivery.toLowerCase().replace(/_/g, ' '))}</span></td><td>${money(c.results.spend, cur)}</td><td>${count(c.results.clicks)}</td><td>${count(c.results.chats)}</td><td>${count(c.results.leads)}</td>
+                    <td>${c.dailyBudget !== null ? `<form class="row" data-adbudget="${esc(c.id)}"><input type="number" min="1" step="1000" value="${c.dailyBudget}" aria-label="Daily budget for ${esc(c.name)}" style="width:110px"><button class="btn small ghost">Save</button></form>` : '<span class="muted" style="font-size:12px">per ad set</span>'}</td>
+                    <td style="padding-right:16px">${c.status === 'ARCHIVED' || c.status === 'DELETED' ? '' : `<button class="btn small ${c.status === 'ACTIVE' ? 'ghost' : ''}" data-adstatus="${esc(c.id)}" data-to="${c.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'}">${c.status === 'ACTIVE' ? 'Pause' : 'Resume'}</button>`}</td></tr>`).join('')}</table>`
+                    : '<p class="muted" style="padding:16px">No campaigns in this ad account yet.</p>';
+          } catch (e) { $('#ad-total').innerHTML = `<p class="notice error">${esc(e.message)}</p>`; }
+     }
+
      // ---------- comments ----------
      async function loadPosts() {
           const box = $('#posts');
@@ -501,6 +539,11 @@
           }
           if (t.id === 'tt-more') return loadTiktokVideos(t.dataset.cursor);
           if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }
+          if (t.dataset.addays) { state.adDays = Number(t.dataset.addays); return loadAdReport(); }
+          if (t.dataset.adstatus) {
+               if (t.dataset.to === 'ACTIVE' && !confirm('Resume this campaign? It will start spending again.')) return;
+               try { await api('adStatus', { method: 'POST', body: { id: t.dataset.adstatus, status: t.dataset.to } }); toast(t.dataset.to === 'ACTIVE' ? 'Campaign resumed' : 'Campaign paused'); return loadAdReport(); } catch (e) { return toast(e.message, true); }
+          }
           if (t.dataset.form) { $$('[data-form]').forEach((b) => (b.style.background = b === t ? 'var(--line)' : '')); return loadLeads(t.dataset.form); }
           if (t.dataset.delpost) {
                if (!confirm('Delete this post from your Facebook Page? This cannot be undone.')) return;
@@ -539,6 +582,12 @@
      document.addEventListener('submit', async (event) => {
           const form = event.target;
           if (form.id === 'composer') return sendReply(event);
+          if (form.dataset.adbudget) {
+               event.preventDefault();
+               const value = Number(form.querySelector('input').value);
+               if (!confirm(`Change the daily budget to ${money(value, state.adCurrency)}?`)) return;
+               try { await api('adBudget', { method: 'POST', body: { id: form.dataset.adbudget, dailyBudget: value } }); toast('Daily budget saved'); return loadAdReport(); } catch (e) { return toast(e.message, true); }
+          }
           if (form.id === 'publish-form') return publish(event);
           if (form.id === 'tt-form') return sendTiktokVideo(event);
           if (form.dataset.threply) {
@@ -564,6 +613,7 @@
      });
 
      document.addEventListener('change', (event) => {
+          if (event.target.id === 'ad-account') return loadAdReport();
           if (event.target.id === 'pub-file' && event.target.files[0]) { $('#pub-url').value = ''; $('#pub-preview').src = URL.createObjectURL(event.target.files[0]); $('#pub-preview').hidden = false; }
           if (event.target.id === 'pub-url' && event.target.value) { $('#pub-file').value = ''; $('#pub-preview').src = event.target.value; $('#pub-preview').hidden = false; }
      });

@@ -174,3 +174,46 @@ test('Basic Google login binds the selected email, verifies identity and preserv
         assert.match((await callback()).url,/error=mismatch/);
     } finally {globalThis.fetch=previous;}
 });
+
+test('Ads: report reads campaigns, budgets use the currency unit, bad input is refused', async () => {
+    const uid = '4242';
+    const key = crypto.createHash('sha256').update('test-session').digest();
+    const body = uid + '.' + (Date.now() + 60000);
+    const cookie = 'aurora_session=' + body + '.' + crypto.createHmac('sha256', key).update(body).digest('hex');
+    records.set('aurora:user:' + uid, seal({ id: uid, token: 'user-token', pages: [] }));
+    const get = (a, query) => aurora({ method: 'GET', headers: { ...headers, cookie }, query: { a, ...query } }, response());
+    const post = (a, data) => aurora({ method: 'POST', headers: { ...headers, cookie }, query: { a }, body: data }, response());
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        const u = new URL(url); calls.push({ path: u.pathname, params: Object.fromEntries(u.searchParams), method: init?.method });
+        if (u.pathname.endsWith('/campaigns')) return Response.json({ data: [{ id: '11', name: 'Ramadan', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '50000', insights: { data: [{ spend: '1000', inline_link_clicks: '4', actions: [{ action_type: 'onsite_conversion.messaging_conversation_started_7d', value: '2' }] }] } }] });
+        if (u.pathname.endsWith('/insights')) return Response.json({ data: [{ spend: '1000', reach: '300' }] });
+        if (u.pathname.endsWith('/act_9')) return Response.json({ name: 'Syafaa', currency: 'IDR' });
+        if (u.pathname.endsWith('/11') && init?.method === 'GET') return Response.json({ daily_budget: '50000', account: { currency: 'IDR' } });
+        return Response.json({ success: true });
+    };
+    try {
+        assert.equal((await get('adReport', { account: '9' })).code, 400);
+        const r = (await get('adReport', { account: 'act_9', days: '7' })).data;
+        assert.equal(r.campaigns[0].dailyBudget, 50000);
+        assert.equal(r.campaigns[0].results.chats, 2);
+        assert.equal(r.total.reach, 300);
+        assert.equal((await post('adStatus', { id: '11', status: 'DELETED' })).code, 400);
+        assert.equal((await post('adStatus', { id: '11', status: 'PAUSED' })).code, 200);
+        assert.equal(calls.at(-1).params.status, 'PAUSED');
+        assert.equal((await post('adBudget', { id: '11', dailyBudget: 75000 })).data.dailyBudget, 75000);
+        assert.equal(calls.at(-1).params.daily_budget, '75000');
+        assert.equal((await post('adBudget', { id: '11', dailyBudget: -5 })).code, 400);
+    } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Meta events from aurofa.com: only known events from our own pages', async () => {
+    const { metaEvent } = await import('../api/visit.js');
+    const ctx = { ip: '1.2.3.4', agent: 'Mozilla' };
+    const row = metaEvent({ event: 'Lead', url: 'https://www.aurofa.com/layanan', fbc: 'fb.1.1734230000000.AbCdEfGhIjKl', id: 'abcd1234' }, ctx);
+    assert.equal(row.event_name, 'Lead');
+    assert.equal(row.user_data.fbc, 'fb.1.1734230000000.AbCdEfGhIjKl');
+    assert.equal(metaEvent({ event: 'Purchase', url: 'https://aurofa.com/' }, ctx), null);
+    assert.equal(metaEvent({ event: 'PageView', url: 'https://aurofa.com.evil.io/' }, ctx), null);
+});

@@ -20,6 +20,24 @@ export function sourceOf(referrer, utm) {
     return known.find(([rule]) => rule.test(host))?.[1] || host.slice(0, 60);
 }
 
+// Meta Conversions API (AURORA_META_DATASET_ID + AURORA_META_CAPI_TOKEN): what a visitor does goes from this server to
+// Meta so Aurora's own ads can be measured. No Meta script or cookie in the browser; Meta gets IP, browser and the ad
+// click id (fbclid) after a click on an ad.
+const EVENTS = new Set(['PageView', 'ViewContent', 'Contact', 'Lead']);
+export function metaEvent(data, { ip, agent, now = Date.now() }) {
+    const url = String(data?.url || '');
+    if (!data || !EVENTS.has(data.event) || !/^https:\/\/(www\.)?aurofa\.com(\/|$|\?)/.test(url) || url.length > 500) return null;
+    const user = { client_ip_address: ip || undefined, client_user_agent: agent };
+    if (/^fb\.1\.\d{10,13}\.[\w-]{10,500}$/.test(String(data.fbc || ''))) user.fbc = data.fbc;
+    return { event_name: data.event, event_time: Math.floor(now / 1000), event_id: /^[a-z0-9-]{8,40}$/.test(String(data.id || '')) ? data.id : undefined, action_source: 'website', event_source_url: url, user_data: user };
+}
+async function sendMeta(row) {
+    const { AURORA_META_DATASET_ID: dataset, AURORA_META_CAPI_TOKEN: token, AURORA_META_TEST_CODE: test } = process.env;
+    if (!row || !dataset || !token) return;
+    const r = await fetch(`https://graph.facebook.com/v26.0/${dataset}/events?access_token=${encodeURIComponent(token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: [row], ...(test ? { test_event_code: test } : {}) }) });
+    if (!r.ok) console.error('meta event', r.status, (await r.text()).slice(0, 300));
+}
+
 export const today = (shift = 0) => new Date(Date.now() + 7 * 3600e3 - shift * 86400e3).toISOString().slice(0, 10);
 
 export default async function handler(req, res) {
@@ -32,6 +50,11 @@ export default async function handler(req, res) {
     let data = req.body;
     if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = null; } }
     if (!data || typeof data !== 'object') return res.status(204).end();
+    if (data.event) {
+        const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+        await sendMeta(metaEvent(data, { ip, agent })).catch((error) => console.error('meta event', error.message));
+        return res.status(204).end();
+    }
     const raw = String(data.path || '/').replace(/\/+$/, '') || '/';
     const path = PAGES.has(raw) ? raw : 'other';
     const day = today();

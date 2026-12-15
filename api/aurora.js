@@ -553,6 +553,51 @@ const actions = {
         return (data.data || []).map((l) => ({ id: l.id, at: l.created_time, organic: !!l.is_organic, ad: l.ad_name || null, fields: (l.field_data || []).map((f) => ({ name: f.name, value: (f.values || []).join(', ') })) }));
     },
 
+    // ---------- Ads (Marketing API: ads_read, ads_management) ----------
+    // The ad accounts this person can open, each campaign's results over a period, and the two changes a small business
+    // makes most: pause / resume a campaign and change its daily budget.
+    async adAccounts(req, res, uid, user) {
+        const data = await adsGraph('me/adaccounts', user.token, { params: { fields: 'id,name,account_status,currency,business{id,name}', limit: 50 } });
+        return (data.data || []).map((a) => ({ id: a.id, name: a.name, active: a.account_status === 1, currency: a.currency, business: a.business?.name || null }));
+    },
+    async adReport(req, res, uid, user) {
+        const account = String(req.query.account || '');
+        if (!/^act_\d+$/.test(account)) throw Object.assign(new Error('Choose an ad account'), { status: 400 });
+        const days = [7, 28, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 28;
+        const fields = 'spend,impressions,reach,inline_link_clicks,actions,purchase_roas';
+        const [info, total, campaigns] = await Promise.all([
+            adsGraph(account, user.token, { params: { fields: 'name,currency' } }),
+            adsGraph(`${account}/insights`, user.token, { params: { fields, date_preset: `last_${days}d` } }),
+            adsGraph(`${account}/campaigns`, user.token, { params: { fields: `id,name,status,effective_status,objective,daily_budget,insights.date_preset(last_${days}d){${fields}}`, limit: 50 } }),
+        ]);
+        const offset = MINOR_UNIT_ONE.has(info.currency) ? 1 : 100;
+        return {
+            account: { id: account, name: info.name, currency: info.currency }, days, total: adResults(total.data?.[0]),
+            campaigns: (campaigns.data || []).map((c) => ({
+                id: c.id, name: c.name, status: c.status, delivery: c.effective_status, objective: c.objective,
+                dailyBudget: c.daily_budget ? Number(c.daily_budget) / offset : null, results: adResults(c.insights?.data?.[0]),
+            })),
+        };
+    },
+    async adStatus(req, res, uid, user) {
+        const id = String(req.body?.id || '');
+        const status = req.body?.status === 'ACTIVE' ? 'ACTIVE' : req.body?.status === 'PAUSED' ? 'PAUSED' : null;
+        if (!/^\d+$/.test(id) || !status) throw Object.assign(new Error('Campaign and status are required'), { status: 400 });
+        await adsGraph(id, user.token, { method: 'POST', params: { status } });
+        return { id, status };
+    },
+    // Daily budget of a campaign that has one (campaign budget); in the account's currency, e.g. 50000 = Rp50.000.
+    async adBudget(req, res, uid, user) {
+        const id = String(req.body?.id || '');
+        const amount = Number(req.body?.dailyBudget);
+        if (!/^\d+$/.test(id) || !Number.isFinite(amount) || amount <= 0) throw Object.assign(new Error('Campaign and a daily budget are required'), { status: 400 });
+        const campaign = await adsGraph(id, user.token, { params: { fields: 'daily_budget,account{currency}' } });
+        if (!campaign.daily_budget) throw Object.assign(new Error('This campaign sets its budget per ad set. Change it in Ads Manager.'), { status: 400 });
+        const offset = MINOR_UNIT_ONE.has(campaign.account?.currency) ? 1 : 100;
+        await adsGraph(id, user.token, { method: 'POST', params: { daily_budget: Math.round(amount * offset) } });
+        return { id, dailyBudget: Math.round(amount * offset) / offset };
+    },
+
     // ---------- Threads (separate Meta app, Threads Login) ----------
     // Bind the one-time callback to this session and Page.
     async threadsConnect(req, res, uid, user) {
@@ -860,6 +905,25 @@ function mustPage(user) {
     return page;
 }
 
+// Meta keeps budgets in the currency's smallest unit; these currencies have none below 1 (Rp50.000 = 50000).
+const MINOR_UNIT_ONE = new Set(['CLP', 'COP', 'CRC', 'HUF', 'IDR', 'ISK', 'JPY', 'KRW', 'PYG', 'TWD', 'VND']);
+// Marketing API call: a missing ads permission becomes a clear message instead of Meta's code.
+async function adsGraph(path, token, options) {
+    try { return await graph(path, token, options); } catch (error) {
+        if (/permission|\(#(10|200|272|294)\)/i.test(error.message)) error.message = 'Aurora cannot open your ads yet. Press "Change permissions" in Settings and allow ad accounts.';
+        throw error;
+    }
+}
+function adResults(row = {}) {
+    const action = (type) => Number((row.actions || []).find((a) => a.action_type === type)?.value || 0);
+    return {
+        spend: Number(row.spend || 0), impressions: Number(row.impressions || 0), reach: Number(row.reach || 0), clicks: Number(row.inline_link_clicks || 0),
+        chats: action('onsite_conversion.messaging_conversation_started_7d'), leads: action('lead'),
+        checkouts: action('offsite_conversion.fb_pixel_initiate_checkout'), purchases: action('omni_purchase'),
+        roas: Number(row.purchase_roas?.find((r) => r.action_type === 'omni_purchase')?.value || 0) || null,
+    };
+}
+
 function series(result) {
     return (result.data || []).map((m) => ({ name: m.name, title: m.title, values: (m.values || []).map((v) => ({ at: v.end_time, value: typeof v.value === 'object' ? Object.values(v.value).reduce((a, b) => a + b, 0) : v.value })) }));
 }
@@ -871,7 +935,7 @@ export default async function handler(req, res) {
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
     const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos'];
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos', 'adAccounts', 'adReport'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {

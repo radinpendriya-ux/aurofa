@@ -54,6 +54,7 @@ Continue with Facebook</button>
 <button data-view="threads">Threads</button>
 <button data-view="tiktok">TikTok</button>
 <button data-view="leads">Leads</button>
+<button data-view="ads">Ads</button>
 <button data-view="business">Business</button>
 <button data-view="activity">Live activity</button>
 <button data-view="settings">Settings</button>
@@ -138,6 +139,14 @@ Continue with Facebook</button>
 <div class="panel" id="forms"></div>
 <div class="panel" id="leads"><p class="muted" style="padding:16px">Choose a form to see its leads.</p></div>
 </div>
+</section>
+
+<section data-panel="ads" hidden>
+<div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap"><h2 style="margin:0">Ads</h2>
+<div class="row"><select id="ad-account" aria-label="Ad account"></select><div class="tabs" role="group" aria-label="Period"><button data-addays="7" aria-pressed="false">7 days</button><button data-addays="28" aria-pressed="true">28 days</button><button data-addays="90" aria-pressed="false">90 days</button></div></div></div>
+<p class="muted" style="margin:0 0 12px">Facebook and Instagram ads of the ad accounts you shared with Aurora: what they cost and what they brought in. Pause, resume or change a campaign's daily budget here; build new ads in Ads Manager.</p>
+<div class="grid" id="ad-total"></div>
+<div class="panel" id="ad-campaigns" style="margin-top:14px;overflow-x:auto"></div>
 </section>
 
 <section data-panel="comments" hidden>
