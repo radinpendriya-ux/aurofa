@@ -483,7 +483,7 @@ async function chat(user, body) {
 // ---------- YouTube (separate Google Cloud project "Aurora Creator", connected from Settings) ----------
 const YT_CREDS = { client_id: process.env.AURORA_YT_CLIENT_ID, client_secret: process.env.AURORA_YT_CLIENT_SECRET };
 const YT_REDIRECT = 'https://www.aurofa.com/api/youtube-callback';
-const YT_SCOPES = ['https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/youtube.force-ssl', 'https://www.googleapis.com/auth/youtube.upload'];
+const YT_SCOPES = ['https://www.googleapis.com/auth/youtube.force-ssl', 'https://www.googleapis.com/auth/yt-analytics.readonly'];
 const YT = 'https://www.googleapis.com/youtube/v3';
 function mustYt(user) {
     if (!user.yt?.refresh) throw fail(409, 'Connect your YouTube channel in Settings first.');
@@ -526,7 +526,7 @@ const ytVideo = (v) => ({ id: v.id, title: v.snippet?.title, published: v.snippe
 const ytActions = {
     ytConnect(req, res, user) {
         if (!YT_CREDS.client_id) throw fail(500, 'YouTube is not set up');
-        const params = new URLSearchParams({ client_id: YT_CREDS.client_id, redirect_uri: YT_REDIRECT, response_type: 'code', scope: YT_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', login_hint: user.email, state: ytState(user.id) });
+        const params = new URLSearchParams({ client_id: YT_CREDS.client_id, redirect_uri: YT_REDIRECT, response_type: 'code', scope: YT_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', login_hint: user.email, state: ytState(user.id) });
         res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params}`);
     },
     async ytCallback(req, res) {
