@@ -5,7 +5,7 @@ h1,h2,.brand,.logo{font-family:Georgia,serif;letter-spacing:-.035em;font-weight:
 .top{background:var(--bg)}
 .top .brand img,.logo img{display:none}
 .brand:before,.logo:before{content:"";width:28px;height:28px;background:repeating-radial-gradient(circle at bottom center,#b74b28 0 3px,transparent 4px 6px);border-radius:50%}
-.hero,.intro,article ol{background:#112e3c}
+.hero,.intro{background:#112e3c}
 .hero p,.intro p{color:#dfebeb}
 .hero .btn{color:#112e3c}
 .kicker,li b{color:#ffbc8f}
