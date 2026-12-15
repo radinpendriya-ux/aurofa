@@ -399,9 +399,10 @@
                const r = await api('googleAdsReport', { params: { customer: select.value, days: state.adDays } });
                $('#gads-connect').hidden = r.connected; $('#gads-disconnect').hidden = !r.connected; select.hidden = !r.connected || !r.accounts?.length;
                if (!r.connected) { total.innerHTML = r.error ? `<p class="notice error">${esc(r.error)}</p>` : ''; return; }
-               select.innerHTML = r.accounts.map((a) => `<option value="${esc(a.id)}" ${a.manager ? 'disabled' : ''}>${esc(a.name)} · ${esc(a.id.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3'))}${a.manager ? ' (manager)' : ''}</option>`).join('');
+               select.innerHTML = r.accounts.map((a) => `<option value="${esc(a.id)}" ${a.manager ? 'disabled' : ''}>${esc(a.name)} · ${esc(a.id.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3'))}${a.manager ? ' (manager)' : a.status && a.status !== 'ENABLED' ? ` (${esc(a.status.toLowerCase())})` : ''}</option>`).join('');
                if (!r.report) { total.innerHTML = '<p class="muted">No Google Ads account with campaigns yet. Link a client account to the manager account in Google Ads.</p>'; return; }
                select.value = r.report.account.id;
+               if (r.report.error) { total.innerHTML = `<p class="notice error">${esc(r.report.error)}</p>`; return; }
                const cur = r.report.account.currency, t = r.report.total;
                const card = (title, value, note) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value}</div><p>${note || ''}</p></div>`;
                total.innerHTML = card('Spent', money(t.cost, cur), `Last ${r.report.days} days`)

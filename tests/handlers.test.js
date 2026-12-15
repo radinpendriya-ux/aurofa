@@ -249,5 +249,15 @@ test('Google Ads: not connected until a refresh token is stored, report reads cl
         assert.equal(campaignCall.login, '7848441666');
         assert.match(campaignCall.q, /DURING LAST_7_DAYS/);
         assert.match(campaignCall.path, /customers\/6315282476\/googleAds:searchStream$/);
+        globalThis.fetch = async (url, init) => {
+            const u = new URL(url); const q = typeof init?.body === 'string' ? JSON.parse(init.body).query : '';
+            if (u.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'at' });
+            if (u.pathname.endsWith('listAccessibleCustomers')) return Response.json({ resourceNames: ['customers/6315282476'] });
+            if (q.includes('FROM customer')) return Response.json([{ results: [{ customer: { id: '6315282476', descriptiveName: 'Syafaa', currencyCode: 'IDR', manager: false, status: 'CANCELED' } }] }]);
+            return Response.json([{ error: { message: 'The caller does not have permission', details: [{ errors: [{ errorCode: { authorizationError: 'CUSTOMER_NOT_ENABLED' }, message: 'not enabled' }] }] } }], { status: 403 });
+        };
+        const off = (await get('googleAdsReport')).data;
+        assert.equal(off.accounts.length, 1);
+        assert.match(off.report.error, /cancelled or not active/);
     } finally { globalThis.fetch = originalFetch; }
 });

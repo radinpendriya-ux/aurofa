@@ -638,7 +638,13 @@ const actions = {
         const call = async (path, { body, login } = {}) => {
             const r = await fetch(`${GADS_API}/${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${auth.access_token}`, 'Content-Type': 'application/json', ...(login ? { 'login-customer-id': login } : {}) }, body: body ? JSON.stringify(body) : undefined });
             const data = await r.json().catch(() => ({}));
-            if (!r.ok) throw Object.assign(new Error((Array.isArray(data) ? data[0] : data)?.error?.message || `Google Ads ${r.status}`), { status: 400 });
+            if (!r.ok) {
+                const err = (Array.isArray(data) ? data[0] : data)?.error || {};
+                const detail = (err.details || []).flatMap((d) => d.errors || [])[0];
+                const code = detail ? Object.values(detail.errorCode || {})[0] : '';
+                const known = { CUSTOMER_NOT_ENABLED: 'This Google Ads account is cancelled or not active yet. Turn it on again in Google Ads to see its campaigns.', USER_PERMISSION_DENIED: 'Your Google account cannot open this Google Ads account.' };
+                throw Object.assign(new Error(known[code] || detail?.message || err.message || `Google Ads ${r.status}`), { status: 400, code });
+            }
             return data;
         };
         const mcc = String(process.env.AURORA_GADS_LOGIN_CUSTOMER || '').replace(/\D/g, '');
@@ -654,13 +660,14 @@ const actions = {
             for (const k of kids) { const c = k.customerClient; accounts.set(String(c.id), { id: String(c.id), name: c.descriptiveName || String(c.id), currency: c.currencyCode, manager: !!c.manager, status: c.status, login: mcc }); }
         }
         const list = [...accounts.values()];
-        const chosen = list.find((a) => a.id === String(req.query.customer || '').replace(/\D/g, '')) || list.find((a) => !a.manager);
+        const chosen = list.find((a) => a.id === String(req.query.customer || '').replace(/\D/g, '')) || list.find((a) => !a.manager && a.status === 'ENABLED') || list.find((a) => !a.manager);
         if (!chosen) return { connected: true, accounts: list, report: null };
         const days = [7, 28, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 28;
         const during = days === 7 ? 'LAST_7_DAYS' : days === 28 ? 'LAST_30_DAYS' : null;
         const since = new Date(Date.now() - days * 86400e3).toISOString().slice(0, 10), until = new Date().toISOString().slice(0, 10);
         const where = during ? `segments.date DURING ${during}` : `segments.date BETWEEN '${since}' AND '${until}'`;
-        const campaigns = rows(await call(`customers/${chosen.id}/googleAds:searchStream`, { login: chosen.login, body: { query: `SELECT campaign.id, campaign.name, campaign.status, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value FROM campaign WHERE ${where}` } }));
+        let campaigns;
+        try { campaigns = rows(await call(`customers/${chosen.id}/googleAds:searchStream`, { login: chosen.login, body: { query: `SELECT campaign.id, campaign.name, campaign.status, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value FROM campaign WHERE ${where}` } })); } catch (error) { return { connected: true, accounts: list, report: { account: chosen, days, error: error.message } }; }
         const out = campaigns.map((r) => ({ id: r.campaign.id, name: r.campaign.name, status: r.campaign.status, cost: Number(r.metrics?.costMicros || 0) / 1e6, impressions: Number(r.metrics?.impressions || 0), clicks: Number(r.metrics?.clicks || 0), conversions: Number(r.metrics?.conversions || 0), value: Number(r.metrics?.conversionsValue || 0) }));
         const total = out.reduce((t, c) => ({ cost: t.cost + c.cost, impressions: t.impressions + c.impressions, clicks: t.clicks + c.clicks, conversions: t.conversions + c.conversions, value: t.value + c.value }), { cost: 0, impressions: 0, clicks: 0, conversions: 0, value: 0 });
         return { connected: true, accounts: list, report: { account: chosen, days, total, campaigns: out } };
@@ -978,7 +985,7 @@ const MINOR_UNIT_ONE = new Set(['CLP', 'COP', 'CRC', 'HUF', 'IDR', 'ISK', 'JPY',
 // Marketing API call: a missing ads permission becomes a clear message instead of Meta's code.
 async function adsGraph(path, token, options) {
     try { return await graph(path, token, options); } catch (error) {
-        if (/permission|\(#(10|200|272|294)\)/i.test(error.message)) error.message = 'Aurora cannot open your ads yet. Press "Change permissions" in Settings and allow ad accounts.';
+        if (/permission|Unsupported get request|\(#(10|100|200|272|294)\)/i.test(error.message)) error.message = 'Aurora cannot open your ads yet. Press "Change permissions" in Settings and allow ad accounts.';
         throw error;
     }
 }
