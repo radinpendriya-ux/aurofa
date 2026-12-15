@@ -95,7 +95,7 @@ function receipt(row){
 function detail(parent,row){
     const box=add(parent,'details');
     const change=(op,extra={})=>({op,id:row.id,version:row.version,...extra});
-    add(box,'summary',productName(row.product)+' · '+row.state+' · '+date(row.created));
+    add(box,'summary',productName(row.product)+' · '+(row.paidAt&&row.state==='Disepakati'?'Lunas':row.state)+' · '+date(row.created));
     add(box,'small',row.id+' · '+row.email);
     add(box,'p',row.brief);
     if(row.amount){
