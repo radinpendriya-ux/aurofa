@@ -40,7 +40,7 @@ export async function settle(db,orderId,pay=realPay){
     if(!row||!row.payment||Number(m[2])>row.payment.n) return 'ignored';
     if(row.paidAt) return 'paid';
     const state=await pay.status(orderId,row.amount,pay.config());
-    if(state!=='paid') return state;
+    if(state!=='paid'){console.warn('midtrans status',orderId,state);return state}
     const now=Date.now();
     row.paidAt=now;row.paidRef=orderId;
     row.history.push({time:now,state:'Dibayar',by:'Midtrans',note:''});

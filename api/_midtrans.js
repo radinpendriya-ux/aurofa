@@ -42,8 +42,8 @@ export async function sandbox({owner, uid, body, kv, key, request = fetch}) {
 // Customer payments for invoiced orders. Sandbox until MIDTRANS_ENV=production and MIDTRANS_SERVER_KEY are set.
 export function payConfig(env=process.env){
     const live=env.MIDTRANS_ENV==='production';
-    const key=live?env.MIDTRANS_SERVER_KEY:env.MIDTRANS_SANDBOX_SERVER_KEY;
-    const ok=live?/^Mid-server-/.test(key||''):/^SB-Mid-server-/.test(key||'');
+    const key=String((live?env.MIDTRANS_SERVER_KEY:env.MIDTRANS_SANDBOX_SERVER_KEY)||'').trim();
+    const ok=live?/^Mid-server-/.test(key):/^SB-Mid-server-/.test(key);
     return ok?{live,key,snap:live?'https://app.midtrans.com':'https://app.sandbox.midtrans.com',api:live?'https://api.midtrans.com':'https://api.sandbox.midtrans.com'}:null;
 }
 const auth=key=>({Authorization:'Basic '+Buffer.from(key+':').toString('base64'),Accept:'application/json','Content-Type':'application/json'});

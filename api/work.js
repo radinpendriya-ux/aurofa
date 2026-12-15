@@ -626,7 +626,7 @@ const ytActions = {
 // Midtrans payment notifications: signature first, then settle() asks Midtrans for the status itself.
 async function midtransNotify(req, res) {
     const n = req.body || {};
-    if (!validSignature(n, payConfig()?.key)) return res.status(403).json({ error: 'Invalid signature' });
+    if (!validSignature(n, payConfig()?.key)) { console.warn('midtrans signature rejected', typeof n.order_id, typeof n.gross_amount); return res.status(403).json({ error: 'Invalid signature' }); }
     return res.json({ result: await settle(kv, n.order_id) });
 }
 // One password account for payment-provider reviewers (AURORA_REVIEW_EMAIL + AURORA_REVIEW_PASSWORD = 'salt:scrypt-hex').
