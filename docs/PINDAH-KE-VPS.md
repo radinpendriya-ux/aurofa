@@ -68,6 +68,10 @@ Alamat balik di Meta, Google, LinkedIn dan TikTok tidak perlu diubah: semuanya `
 
 ## Situs lain
 
-syafaa.com berjalan di Cloudflare Workers (repo `syafaa`). Secret-nya (`META_CAPI_TOKEN`, `META_DATASET_ID`,
-`META_ADS_TOKEN`, `META_AD_ACCOUNT`, email) juga tidak bisa dibaca balik dari Cloudflare; daftar dan
-sumbernya ada di README repo itu.
+syafaa.com berjalan di Cloudflare Workers (repo `syafaa`, satu-satunya aplikasi di akun Cloudflare; tidak ada
+proyek Pages). Kedelapan secret-nya (`GSC_CLIENT_ID`, `GSC_CLIENT_SECRET`, `GSC_REFRESH_TOKEN`, `META_AD_ACCOUNT`,
+`META_ADS_TOKEN`, `META_CAPI_TOKEN`, `META_DATASET_ID`, `SECRET`) dicadangkan 15 Des 2026 ke Keychain layanan
+`syafaa-env`: `sh ~/.config/aurofa/env-export.sh syafaa-env > .env`. Cloudflare juga tidak mengembalikan nilai
+secret; cadangan diambil lewat versi Worker sementara yang tidak pernah dipasang ke syafaa.com (versi
+a306c8fe, alamat pratinjau dimatikan lagi). Data D1 `syafaa` bukan kunci; cadangkan terpisah dengan
+`npx wrangler d1 export syafaa --remote --output syafaa.sql` bila pindah.
