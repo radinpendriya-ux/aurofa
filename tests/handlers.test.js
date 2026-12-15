@@ -261,3 +261,44 @@ test('Google Ads: not connected until a refresh token is stored, report reads cl
         assert.match(off.report.error, /cancelled or not active/);
     } finally { globalThis.fetch = originalFetch; }
 });
+
+test('LinkedIn: Page list, posting as the Page with escaped text, replies only to real post ids', async () => {
+    const { linkedinText } = await import('../api/aurora.js');
+    assert.equal(linkedinText('Promo (50%) #kurma @Syafaa'), 'Promo \\(50%\\) \\#kurma \\@Syafaa');
+    const uid = '4444';
+    const key = crypto.createHash('sha256').update('test-session').digest();
+    const body = uid + '.' + (Date.now() + 60000);
+    const cookie = 'aurora_session=' + body + '.' + crypto.createHmac('sha256', key).update(body).digest('hex');
+    records.set('aurora:user:' + uid, seal({ id: uid, token: 'user-token', pages: [] }));
+    const get = (a, query) => aurora({ method: 'GET', headers: { ...headers, cookie }, query: { a, ...query } }, response());
+    const post = (a, data) => aurora({ method: 'POST', headers: { ...headers, cookie }, query: { a }, body: data }, response());
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        const u = new URL(url); calls.push({ path: u.pathname, search: u.search, method: init?.method || 'GET', version: init?.headers?.['LinkedIn-Version'], body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
+        if (u.pathname.endsWith('/organizationAcls')) return Response.json({ elements: [{ organization: 'urn:li:organization:111' }] });
+        if (u.pathname.endsWith('/organizations/111')) return Response.json({ localizedName: 'PT Aurora' });
+        if (u.pathname.includes('/networkSizes/')) return Response.json({ firstDegreeSize: 10 });
+        if (u.pathname.endsWith('/organizationalEntityShareStatistics')) return Response.json({ elements: [{ totalShareStatistics: { impressionCount: 500, clickCount: 7 } }] });
+        if (u.pathname.endsWith('/posts') && init?.method === 'POST') return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:9' } });
+        return Response.json({});
+    };
+    try {
+        assert.equal((await get('linkedinPages')).data.connected, false);
+        records.set('aurora:linkedin:' + uid, seal({ token: 'li', until: Date.now() + 30 * 86400e3 }));
+        const pages = (await get('linkedinPages')).data;
+        assert.equal(pages.page.name, 'PT Aurora');
+        assert.equal(pages.page.followers, 10);
+        assert.equal(pages.page.impressions, 500);
+        assert.equal(calls.find((c) => c.path.endsWith('/organizationAcls')).version, '202611');
+        const made = (await post('linkedinPublish', { page: '111', text: 'Halo #LinkedIn' })).data;
+        assert.equal(made.id, 'urn:li:share:9');
+        const sent = calls.find((c) => c.method === 'POST' && c.path.endsWith('/posts')).body;
+        assert.equal(sent.author, 'urn:li:organization:111');
+        assert.equal(sent.commentary, 'Halo \\#LinkedIn');
+        assert.equal((await post('linkedinPublish', { page: 'x', text: 'a' })).code, 400);
+        assert.equal((await post('linkedinComment', { page: '111', post: 'javascript:1', text: 'hi' })).code, 400);
+        assert.equal((await post('linkedinComment', { page: '111', post: 'urn:li:share:9', text: 'Terima kasih' })).code, 200);
+        assert.equal((await post('linkedinPublish', { page: '111', text: 'x', image: 'http://169.254.169.254/latest' })).code, 400);
+    } finally { globalThis.fetch = originalFetch; }
+});

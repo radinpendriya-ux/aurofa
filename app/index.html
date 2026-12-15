@@ -52,6 +52,7 @@ Continue with Facebook</button>
 <button data-view="comments">Comments</button>
 <button data-view="insights">Insights</button>
 <button data-view="threads">Threads</button>
+<button data-view="linkedin">LinkedIn</button>
 <button data-view="tiktok">TikTok</button>
 <button data-view="leads">Leads</button>
 <button data-view="ads">Ads</button>
@@ -106,6 +107,26 @@ Continue with Facebook</button>
 <div class="panel" id="th-posts" style="margin-bottom:16px"></div>
 <h3 style="margin:0 0 8px">Mentions</h3>
 <div class="panel" id="th-mentions"></div>
+</section>
+
+<section data-panel="linkedin" hidden>
+<div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap"><h2 style="margin:0">LinkedIn</h2>
+<div class="row"><select id="li-page" aria-label="LinkedIn Page" hidden></select><a class="btn small" id="li-connect" href="/api/aurora?a=linkedinConnect">Connect LinkedIn</a><button class="btn ghost small" id="li-disconnect" hidden>Disconnect</button></div></div>
+<p class="muted" style="margin:0 0 12px">The LinkedIn company Pages you administer: followers, how your posts did, publishing as the Page, and replying to comments.</p>
+<div id="li-note"></div>
+<div id="li-body" hidden>
+<div class="grid" id="li-stats" style="margin-bottom:16px"></div>
+<div class="card" style="margin-bottom:16px;max-width:720px">
+<h3 style="margin:0 0 6px">Post as the Page</h3>
+<form id="li-form" style="display:grid;gap:10px">
+<textarea id="li-text" rows="4" maxlength="3000" placeholder="What do you want to share?"></textarea>
+<div class="row"><input type="file" id="li-file" accept="image/*"><span class="muted" style="font-size:13px">Optional picture</span></div>
+<div class="row"><button class="btn" id="li-send">Publish on LinkedIn</button><span class="muted" style="font-size:13px">Visible to everyone on LinkedIn.</span></div>
+</form>
+</div>
+<h3 style="margin:0 0 8px">Latest posts and comments</h3>
+<div class="panel" id="li-posts"></div>
+</div>
 </section>
 
 <section data-panel="tiktok" hidden>
@@ -214,7 +235,7 @@ Continue with Facebook</button>
 </main>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app/app.js?v=202612151930"></script>
+<script src="/app/app.js?v=202612152200"></script>
 <script src="/assets/visit.js" defer></script>
 </body>
 </html>

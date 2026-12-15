@@ -38,6 +38,11 @@ const SESSION_DAYS = 30;
 const GADS_API = 'https://googleads.googleapis.com/v26';
 const GADS_REDIRECT = 'https://www.aurofa.com/api/google-ads-callback';
 const gadsKey = (uid) => `aurora:gads:${uid}`;
+// LinkedIn Community Management API (app "Aurora Pages" 266882017, verified with the PT Aurora Teknologi Nusantara Page).
+const LINKEDIN_REDIRECT = 'https://www.aurofa.com/api/linkedin-callback';
+const LINKEDIN_SCOPES = 'r_organization_social w_organization_social rw_organization_admin';
+const LINKEDIN_VERSION = '202611';
+const linkedinKey = (uid) => `aurora:linkedin:${uid}`;
 
 // Only the account and Page that requested an upload can send it to TikTok.
 function uploadKey(user, openId, url) {
@@ -673,6 +678,110 @@ const actions = {
         return { connected: true, accounts: list, report: { account: chosen, days, total, campaigns: out } };
     },
 
+    // ---------- LinkedIn Pages (Community Management API) ----------
+    async linkedinConnect(req, res, uid, user) {
+        if (!process.env.AURORA_LINKEDIN_CLIENT_ID) return res.writeHead(302, { Location: '/app?linkedin=off' }).end();
+        const state = await startLink(kv, 'linkedin', uid, user.selected, cookieValue(req.headers.cookie, COOKIE));
+        res.writeHead(302, { Location: `https://www.linkedin.com/oauth/v2/authorization?${new URLSearchParams({ response_type: 'code', client_id: process.env.AURORA_LINKEDIN_CLIENT_ID, redirect_uri: LINKEDIN_REDIRECT, scope: LINKEDIN_SCOPES, state })}` }).end();
+    },
+    async linkedinCallback(req, res) {
+        const back = (q) => res.writeHead(302, { Location: `/app?${q}` }).end();
+        const uid = sessionUser(req);
+        const account = uid && await loadUser(uid);
+        if (!account || !await finishLink(kv, 'linkedin', uid, account.selected, cookieValue(req.headers.cookie, COOKIE), req.query.state)) return back('linkedin=error');
+        if (req.query.error) return back(`linkedin=${req.query.error === 'user_cancelled_authorize' || req.query.error === 'user_cancelled_login' ? 'cancelled' : /scope/.test(req.query.error) ? 'pending' : 'error'}`);
+        const tok = await (await fetch('https://www.linkedin.com/oauth/v2/accessToken', { method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code', code: String(req.query.code || ''), redirect_uri: LINKEDIN_REDIRECT, client_id: process.env.AURORA_LINKEDIN_CLIENT_ID, client_secret: process.env.AURORA_LINKEDIN_CLIENT_SECRET }) })).json().catch(() => ({}));
+        if (!tok.access_token) return back('linkedin=error');
+        await kv.set(linkedinKey(uid), seal({ token: tok.access_token, until: Date.now() + (tok.expires_in || 0) * 1000, refresh: tok.refresh_token || null, refreshUntil: tok.refresh_token_expires_in ? Date.now() + tok.refresh_token_expires_in * 1000 : null }));
+        return back('linkedin=connected');
+    },
+    async linkedinDisconnect(req, res, uid) {
+        const grant = await linkedinGrant(uid).catch(() => null);
+        if (grant?.token) await fetch('https://www.linkedin.com/oauth/v2/revoke', { method: 'POST', body: new URLSearchParams({ token: grant.token, client_id: process.env.AURORA_LINKEDIN_CLIENT_ID, client_secret: process.env.AURORA_LINKEDIN_CLIENT_SECRET }) }).catch(() => {});
+        await kv.del(linkedinKey(uid));
+        return { connected: false };
+    },
+    // The LinkedIn Pages this person administers, with followers and post totals of the chosen one.
+    async linkedinPages(req, res, uid) {
+        const grant = await linkedinGrant(uid);
+        if (!grant) return { connected: false };
+        const acls = await linkedin('organizationAcls', grant.token, { params: { q: 'roleAssignee', role: 'ADMINISTRATOR', state: 'APPROVED', count: 50 } });
+        const ids = [...new Set((acls.elements || []).map((e) => String(e.organization || '').split(':').pop()).filter((id) => /^\d+$/.test(id)))];
+        const pages = await Promise.all(ids.slice(0, 20).map(async (id) => {
+            const o = await linkedin(`organizations/${id}`, grant.token).catch(() => ({}));
+            return { id, name: o.localizedName || id, vanity: o.vanityName || null };
+        }));
+        const page = pages.find((p) => p.id === String(req.query.page || '')) || pages[0];
+        if (!page) return { connected: true, pages, page: null };
+        const urn = `urn:li:organization:${page.id}`;
+        const [size, share] = await Promise.all([
+            linkedin(`networkSizes/${encodeURIComponent(urn)}`, grant.token, { params: { edgeType: 'COMPANY_FOLLOWED_BY_MEMBER' } }).catch(() => ({})),
+            linkedin('organizationalEntityShareStatistics', grant.token, { params: { q: 'organizationalEntity', organizationalEntity: urn } }).catch(() => ({})),
+        ]);
+        const total = share.elements?.[0]?.totalShareStatistics || {};
+        return { connected: true, pages, page: { ...page, followers: size.firstDegreeSize ?? null, impressions: total.impressionCount ?? null, clicks: total.clickCount ?? null, reactions: total.likeCount ?? null, comments: total.commentCount ?? null, engagement: total.engagement ?? null } };
+    },
+    // The Page's latest posts with their comments.
+    async linkedinPosts(req, res, uid) {
+        const grant = await mustLinkedin(uid);
+        const page = linkedinPageId(req.query.page);
+        const urn = `urn:li:organization:${page}`;
+        const data = await linkedin('posts', grant.token, { params: { q: 'author', author: urn, count: 10, sortBy: 'LAST_MODIFIED' } });
+        return Promise.all((data.elements || []).map(async (p) => {
+            const comments = await linkedin(`socialActions/${encodeURIComponent(p.id)}/comments`, grant.token, { params: { count: 20 } }).catch(() => ({ elements: [] }));
+            return { id: p.id, text: p.commentary || '', at: p.publishedAt || p.createdAt || null, link: `https://www.linkedin.com/feed/update/${p.id}/`,
+                comments: (comments.elements || []).map((c) => ({ id: c.$URN || c.id, text: c.message?.text || '', at: c.created?.time || null, mine: c.actor === urn })) };
+        }));
+    },
+    // Publish text, with an optional picture from the Publish upload or a public https link, as the Page.
+    async linkedinPublish(req, res, uid) {
+        const grant = await mustLinkedin(uid);
+        const page = linkedinPageId(req.body?.page);
+        const text = String(req.body?.text || '').trim();
+        if (!text || text.length > 3000) throw Object.assign(new Error('Write between 1 and 3000 characters.'), { status: 400 });
+        const urn = `urn:li:organization:${page}`;
+        const post = { author: urn, commentary: linkedinText(text), visibility: 'PUBLIC', distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] }, lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false };
+        const image = String(req.body?.image || '');
+        if (image) {
+            let type, bytes;
+            const own = image.match(/^https:\/\/(?:www\.)?aurofa\.com\/api\/aurora\?a=media&id=([a-f0-9]{32})$/);
+            if (own) {
+                const data = await kv.get(`aurora:media:${own[1]}`);
+                if (!data) throw Object.assign(new Error('The uploaded picture expired. Choose it again.'), { status: 400 });
+                type = 'image/jpeg'; bytes = Buffer.from(String(data), 'base64');
+            } else {
+                if (!/^https:\/\/[^/]+\//.test(image)) throw Object.assign(new Error('The picture must be an https link.'), { status: 400 });
+                const pic = await fetch(image, { signal: AbortSignal.timeout(10000), redirect: 'error' }).catch(() => null);
+                type = pic?.headers.get('content-type')?.split(';')[0] || '';
+                if (!pic?.ok || !/^image\/(jpeg|png|gif)$/.test(type)) throw Object.assign(new Error('The picture must be a JPG, PNG or GIF link.'), { status: 400 });
+                bytes = Buffer.from(await pic.arrayBuffer());
+            }
+            if (bytes.length > 8 * 1024 * 1024) throw Object.assign(new Error('The picture is larger than 8 MB.'), { status: 400 });
+            const init = await linkedin('images?action=initializeUpload', grant.token, { method: 'POST', body: { initializeUploadRequest: { owner: urn } } });
+            const up = await fetch(init.value.uploadUrl, { method: 'PUT', headers: { Authorization: `Bearer ${grant.token}`, 'Content-Type': type }, body: bytes });
+            if (!up.ok) throw Object.assign(new Error('LinkedIn did not accept the picture.'), { status: 400 });
+            post.content = { media: { id: init.value.image, altText: String(req.body?.alt || '').slice(0, 300) } };
+        }
+        const made = await linkedin('posts', grant.token, { method: 'POST', body: post, raw: true });
+        return { id: made.headers.get('x-restli-id') };
+    },
+    async linkedinComment(req, res, uid) {
+        const grant = await mustLinkedin(uid);
+        const page = linkedinPageId(req.body?.page);
+        const post = String(req.body?.post || '');
+        const text = String(req.body?.text || '').trim();
+        if (!/^urn:li:(share|ugcPost):\d+$/.test(post) || !text || text.length > 1250) throw Object.assign(new Error('Write a reply of up to 1250 characters.'), { status: 400 });
+        await linkedin(`socialActions/${encodeURIComponent(post)}/comments`, grant.token, { method: 'POST', body: { actor: `urn:li:organization:${page}`, object: post, message: { text } } });
+        return { ok: true };
+    },
+    async linkedinDeletePost(req, res, uid) {
+        const grant = await mustLinkedin(uid);
+        const post = String(req.body?.post || '');
+        if (!/^urn:li:(share|ugcPost):\d+$/.test(post)) throw Object.assign(new Error('Unknown post'), { status: 400 });
+        await linkedin(`posts/${encodeURIComponent(post)}`, grant.token, { method: 'DELETE', raw: true });
+        return { ok: true };
+    },
+
     // ---------- Threads (separate Meta app, Threads Login) ----------
     // Bind the one-time callback to this session and Page.
     async threadsConnect(req, res, uid, user) {
@@ -983,6 +1092,45 @@ function mustPage(user) {
 // Meta keeps budgets in the currency's smallest unit; these currencies have none below 1 (Rp50.000 = 50000).
 const MINOR_UNIT_ONE = new Set(['CLP', 'COP', 'CRC', 'HUF', 'IDR', 'ISK', 'JPY', 'KRW', 'PYG', 'TWD', 'VND']);
 // Marketing API call: a missing ads permission becomes a clear message instead of Meta's code.
+// ---------- LinkedIn helpers ----------
+export async function linkedinGrant(uid) {
+    const stored = await kv.get(linkedinKey(uid));
+    const grant = stored && unseal(stored);
+    if (!grant?.token) return null;
+    if (grant.until > Date.now() + 86400e3) return grant;
+    if (!grant.refresh || (grant.refreshUntil && grant.refreshUntil < Date.now())) return grant.until > Date.now() ? grant : null;
+    const tok = await (await fetch('https://www.linkedin.com/oauth/v2/accessToken', { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: grant.refresh, client_id: process.env.AURORA_LINKEDIN_CLIENT_ID, client_secret: process.env.AURORA_LINKEDIN_CLIENT_SECRET }) })).json().catch(() => ({}));
+    if (!tok.access_token) return grant.until > Date.now() ? grant : null;
+    const next = { token: tok.access_token, until: Date.now() + tok.expires_in * 1000, refresh: tok.refresh_token || grant.refresh, refreshUntil: tok.refresh_token_expires_in ? Date.now() + tok.refresh_token_expires_in * 1000 : grant.refreshUntil };
+    await kv.set(linkedinKey(uid), seal(next));
+    return next;
+}
+async function mustLinkedin(uid) {
+    const grant = await linkedinGrant(uid);
+    if (!grant) throw Object.assign(new Error('Connect LinkedIn first.'), { status: 409 });
+    return grant;
+}
+function linkedinPageId(value) {
+    const id = String(value || '');
+    if (!/^\d{1,20}$/.test(id)) throw Object.assign(new Error('Choose a LinkedIn Page'), { status: 400 });
+    return id;
+}
+// LinkedIn's "little text" format: these characters are markup unless escaped.
+export function linkedinText(text) {
+    return text.replace(/[\\|{}@\[\]()<>#*_~]/g, (c) => '\\' + c);
+}
+async function linkedin(path, token, { method = 'GET', params, body, raw } = {}) {
+    const qs = params ? '?' + Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&') : '';
+    const r = await fetch(`https://api.linkedin.com/rest/${path}${qs}`, { method, headers: { Authorization: `Bearer ${token}`, 'LinkedIn-Version': LINKEDIN_VERSION, 'X-Restli-Protocol-Version': '2.0.0', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        const message = r.status === 403 ? 'LinkedIn has not allowed this yet. The Page tools work after LinkedIn approves Aurora (Community Management API).' : r.status === 401 ? 'LinkedIn access ended. Connect again.' : data.message || `LinkedIn ${r.status}`;
+        throw Object.assign(new Error(message), { status: 400 });
+    }
+    if (raw) return r;
+    return r.status === 204 ? {} : r.json();
+}
+
 async function adsGraph(path, token, options) {
     try { return await graph(path, token, options); } catch (error) {
         if (/permission|Unsupported get request|\(#(10|100|200|272|294)\)/i.test(error.message)) error.message = 'Aurora cannot open your ads yet. Press "Change permissions" in Settings and allow ad accounts.';
@@ -1009,8 +1157,8 @@ export default async function handler(req, res) {
     const action = Object.hasOwn(actions, name) ? actions[name] : null;
     if (!action) return res.status(404).json({ error: 'Unknown action' });
     if (!APP_SECRET) return res.status(500).json({ error: 'AURORA_APP_SECRET is not set' });
-    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback' || name === 'googleAdsCallback';
-    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos', 'adAccounts', 'adReport', 'googleAdsConnect', 'googleAdsCallback', 'googleAdsReport'];
+    const open = name === 'login' || name === 'logout' || name === 'config' || name === 'media' || name === 'threadsCallback' || name === 'tiktokCallback' || name === 'googleAdsCallback' || name === 'linkedinCallback';
+    const reads = ['config', 'me', 'conversations', 'messages', 'posts', 'insights', 'business', 'live', 'events', 'traffic', 'waEvents', 'media', 'publishLimit', 'leadForms', 'leads', 'threadsConnect', 'threadsCallback', 'threadsPosts', 'threadsMentions', 'threadsInsights', 'tiktokConnect', 'tiktokCallback', 'tiktokProfile', 'tiktokVideos', 'adAccounts', 'adReport', 'googleAdsConnect', 'googleAdsCallback', 'googleAdsReport', 'linkedinConnect', 'linkedinCallback', 'linkedinPages', 'linkedinPosts'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
     if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {

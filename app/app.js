@@ -100,7 +100,7 @@
           $$('.side button').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
           $$('[data-panel]').forEach((s) => (s.hidden = s.dataset.panel !== view));
           if (!page() && view !== 'settings' && view !== 'business') return;
-          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, tiktok: loadTiktok, leads: loadForms, ads: loadAds, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
+          ({ inbox: loadConversations, publish: loadPublish, threads: loadThreads, linkedin: loadLinkedin, tiktok: loadTiktok, leads: loadForms, ads: loadAds, comments: loadPosts, insights: loadInsights, business: loadBusiness, activity: loadEvents, settings: loadLive })[view]();
      }
 
      // ---------- inbox ----------
@@ -325,6 +325,37 @@
                $('#th-mentions').innerHTML = list.length ? list.map((m) => `<div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>@${esc(m.from)}</b> ${esc(m.text)} <span class="muted" style="font-size:12px">${when(m.at)}</span> ${m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" style="font-size:13px">Open</a>` : ''}</div>`).join('')
                     : '<p class="muted" style="padding:16px">Nobody has mentioned this profile yet.</p>';
           }).catch((e) => { $('#th-mentions').innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`; });
+     }
+
+     // ---------- linkedin ----------
+     async function loadLinkedin() {
+          const select = $('#li-page'), note = $('#li-note');
+          note.innerHTML = '<p class="muted">Loading…</p>'; $('#li-body').hidden = true;
+          try {
+               const r = await api('linkedinPages', { params: { page: select.value } });
+               $('#li-connect').hidden = r.connected; $('#li-disconnect').hidden = !r.connected; select.hidden = !r.connected || !r.pages?.length;
+               if (!r.connected) { note.innerHTML = ''; return; }
+               select.innerHTML = r.pages.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+               if (!r.page) { note.innerHTML = '<p class="muted">Your LinkedIn account administers no company Page yet.</p>'; return; }
+               select.value = r.page.id; note.innerHTML = ''; $('#li-body').hidden = false;
+               const p = r.page, card = (title, value, sub) => `<div class="card"><p class="muted" style="margin:0">${esc(title)}</p><div class="kpi">${value ?? '–'}</div><p>${sub || ''}</p></div>`;
+               const n = (v) => (v === null || v === undefined ? '–' : Number(v).toLocaleString('id-ID'));
+               $('#li-stats').innerHTML = card('Followers', n(p.followers)) + card('Impressions', n(p.impressions), 'All posts') + card('Clicks', n(p.clicks)) + card('Reactions · comments', `${n(p.reactions)} · ${n(p.comments)}`, p.engagement ? `Engagement ${(p.engagement * 100).toFixed(1)}%` : '');
+               loadLinkedinPosts();
+          } catch (e) { note.innerHTML = `<p class="notice error">${esc(e.message)}</p>`; }
+     }
+     async function loadLinkedinPosts() {
+          const box = $('#li-posts');
+          box.innerHTML = '<p class="muted" style="padding:16px">Loading…</p>';
+          try {
+               const posts = await api('linkedinPosts', { params: { page: $('#li-page').value } });
+               box.innerHTML = posts.length ? posts.map((p) => `<article style="padding:14px 16px;border-bottom:1px solid var(--line)">
+                    <div class="row" style="justify-content:space-between"><span class="muted" style="font-size:13px">${when(p.at)}</span><span class="row"><a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-size:13px">Open on LinkedIn</a><button class="btn ghost small" data-lidel="${esc(p.id)}">Delete post</button></span></div>
+                    <p style="margin:4px 0 8px;white-space:pre-wrap">${esc(p.text) || '<span class="muted">(no text)</span>'}</p>
+                    ${p.comments.map((c) => `<div class="comment"><b>${c.mine ? 'Your Page' : 'LinkedIn member'}</b> <span class="muted" style="font-size:12px">${when(c.at)}</span><div>${esc(c.text)}</div></div>`).join('') || '<p class="muted" style="font-size:14px">No comments yet.</p>'}
+                    <form class="row" data-lireply="${esc(p.id)}" style="margin-top:6px"><input type="text" placeholder="Reply as the Page…" maxlength="1250" style="flex:1"><button class="btn small">Reply</button></form></article>`).join('')
+                    : '<p class="muted" style="padding:16px">No posts on this Page yet.</p>';
+          } catch (e) { box.innerHTML = `<p class="notice error" style="margin:12px">${esc(e.message)}</p>`; }
      }
 
      // ---------- leads ----------
@@ -562,6 +593,8 @@
           }
           if (t.id === 'tt-more') return loadTiktokVideos(t.dataset.cursor);
           if (t.id === 'th-disconnect') { try { setUser(await api('threadsDisconnect', { method: 'POST' })); toast('Threads disconnected'); } catch (e) { toast(e.message, true); } return; }
+          if (t.id === 'li-disconnect') { if (!confirm('Disconnect LinkedIn from Aurora?')) return; try { await api('linkedinDisconnect', { method: 'POST' }); $('#li-page').innerHTML = ''; toast('LinkedIn disconnected'); return loadLinkedin(); } catch (e) { return toast(e.message, true); } }
+          if (t.dataset.lidel) { if (!confirm('Delete this post from LinkedIn?')) return; try { await api('linkedinDeletePost', { method: 'POST', body: { post: t.dataset.lidel } }); toast('Post deleted'); return loadLinkedinPosts(); } catch (e) { return toast(e.message, true); } }
           if (t.id === 'gads-disconnect') { if (!confirm('Disconnect Google Ads from Aurora?')) return; try { await api('googleAdsDisconnect', { method: 'POST' }); $('#gads-account').innerHTML = ''; toast('Google Ads disconnected'); return loadGoogleAds(); } catch (e) { return toast(e.message, true); } }
           if (t.dataset.addays) { state.adDays = Number(t.dataset.addays); return loadAdReport(); }
           if (t.dataset.adstatus) {
@@ -614,6 +647,26 @@
           }
           if (form.id === 'publish-form') return publish(event);
           if (form.id === 'tt-form') return sendTiktokVideo(event);
+          if (form.id === 'li-form') {
+               event.preventDefault();
+               const text = $('#li-text').value.trim();
+               if (!text) return toast('Write something first', true);
+               if (!confirm('Publish this post on LinkedIn as the Page?')) return;
+               const button = $('#li-send'); button.disabled = true;
+               try {
+                    const file = $('#li-file').files[0];
+                    const image = file ? (await api('upload', { method: 'POST', body: { data: await toJpeg(file) } })).url : '';
+                    await api('linkedinPublish', { method: 'POST', body: { page: $('#li-page').value, text, image } });
+                    $('#li-text').value = ''; $('#li-file').value = ''; toast('Posted on LinkedIn'); loadLinkedinPosts();
+               } catch (e) { toast(e.message, true); } finally { button.disabled = false; }
+               return;
+          }
+          if (form.dataset.lireply) {
+               event.preventDefault();
+               const input = form.querySelector('input');
+               if (!input.value.trim()) return;
+               try { await api('linkedinComment', { method: 'POST', body: { page: $('#li-page').value, post: form.dataset.lireply, text: input.value } }); input.value = ''; toast('Reply posted'); return loadLinkedinPosts(); } catch (e) { return toast(e.message, true); }
+          }
           if (form.dataset.threply) {
                event.preventDefault();
                const input = $('input', form);
@@ -639,6 +692,7 @@
      document.addEventListener('change', (event) => {
           if (event.target.id === 'ad-account') return loadAdReport();
           if (event.target.id === 'gads-account') return loadGoogleAds();
+          if (event.target.id === 'li-page') return loadLinkedin();
           if (event.target.id === 'pub-file' && event.target.files[0]) { $('#pub-url').value = ''; $('#pub-preview').src = URL.createObjectURL(event.target.files[0]); $('#pub-preview').hidden = false; }
           if (event.target.id === 'pub-url' && event.target.value) { $('#pub-file').value = ''; $('#pub-preview').src = event.target.value; $('#pub-preview').hidden = false; }
      });
@@ -659,6 +713,8 @@
           }
           const th = new URLSearchParams(location.search).get('threads');
           if (th) { state.view = 'settings'; setTimeout(() => toast({ connected: 'Threads connected', cancelled: 'Threads was not connected', error: 'Threads could not be connected. Try again.' }[th] || th, th !== 'connected'), 800); history.replaceState(null, '', '/app'); }
+          const lk = new URLSearchParams(location.search).get('linkedin');
+          if (lk) { state.view = 'linkedin'; setTimeout(() => toast({ connected: 'LinkedIn connected', cancelled: 'LinkedIn was not connected', pending: 'LinkedIn has not approved Aurora for company Pages yet. Try again after the approval email.', off: 'LinkedIn is not set up yet.', error: 'LinkedIn could not be connected. Try again.' }[lk] || lk, lk !== 'connected'), 800); history.replaceState(null, '', '/app'); }
           const ga = new URLSearchParams(location.search).get('googleads');
           if (ga) { state.view = 'ads'; setTimeout(() => toast({ connected: 'Google Ads connected', cancelled: 'Google Ads was not connected', off: 'Google Ads is not set up yet.', error: 'Google Ads could not be connected. Try again.' }[ga] || ga, ga !== 'connected'), 800); history.replaceState(null, '', '/app'); }
           const tt = new URLSearchParams(location.search).get('tiktok');
