@@ -1,0 +1,72 @@
+# Memindahkan aurofa.com dari Vercel ke VPS
+
+Dokumen ini tidak berisi nilai kunci. Nilai yang bisa dicadangkan ada di Keychain Mac owner
+(layanan `aurofa-env`), dikeluarkan jadi `.env` dengan `sh ~/.config/aurofa/env-export.sh > .env`.
+
+## 1. Kunci
+
+Vercel tidak pernah mengembalikan nilai kunci berjenis **sensitive** (API dan `vercel env pull`
+hanya memberi teks pengganti). Kunci jenis itu diambil ulang dari sumbernya atau dibuat baru.
+Membuat baru aman: pasang yang baru di server baru, uji, lalu cabut yang lama.
+
+**Wajib sama persis:** `AURORA_SESSION_SECRET`. Ia mengenkripsi sesi dan semua sambungan yang tersimpan
+(Facebook, Google Ads, LinkedIn, Threads, TikTok). Kalau berubah, semua pengguna harus login dan
+menyambung ulang. Nilainya ada di Keychain.
+
+| Kunci | Di Keychain? | Sumber kalau perlu dibuat ulang |
+|---|---|---|
+| AURORA_SESSION_SECRET, AURORA_VERIFY_TOKEN | ya | buatan sendiri (jangan diganti SESSION_SECRET) |
+| AURORA_APP_ID, AURORA_APP_SECRET, AURORA_LOGIN_CONFIG_ID | ya | Meta app Aurora AI Agent 1211180407761002 › Pengaturan Dasar |
+| AURORA_THREADS_APP_SECRET | tidak | app Meta "Aurora AI Agent Threads" › Pengaturan Dasar › Tampilkan |
+| META_ACCESS_TOKEN, AURORA_CLIENT_WA_TOKEN | tidak | Meta Business › Pengguna sistem › Buat token |
+| AURORA_META_DATASET_ID | ya | Events Manager, set data aurofa.com 1736649648168908 |
+| AURORA_META_CAPI_TOKEN | tidak | Events Manager › set data aurofa.com › Pengaturan › Buat token akses |
+| AURORA_GOOGLE_CLIENT_ID, AURORA_YT_CLIENT_ID, AURORA_GADS_CLIENT_ID | ya | Google Cloud › Google Auth Platform › Clients |
+| AURORA_GOOGLE_CLIENT_SECRET, AURORA_YT_CLIENT_SECRET, AURORA_GADS_CLIENT_SECRET, GOOGLE_CLIENT_SECRET, GSC_CLIENT_SECRET | tidak | Google Cloud › Clients › client terkait › Add secret (lama dihapus setelah pindah) |
+| GOOGLE_CLIENT_ID, GSC_CLIENT_ID, GOOGLE_REFRESH_TOKEN, GSC_REFRESH_TOKEN, GOOGLE_CALENDAR_ID | tidak | client Google terkait; refresh token = izinkan ulang |
+| AURORA_GADS_LOGIN_CUSTOMER | ya | akun pengelola Google Ads 784-844-1666 |
+| AURORA_LINKEDIN_CLIENT_ID | ya | LinkedIn Developers › app Aurora Pages 266882017 › Auth |
+| AURORA_LINKEDIN_CLIENT_SECRET | tidak | LinkedIn Developers › Auth › Show (bisa dilihat lagi) |
+| AURORA_TIKTOK_CLIENT_KEY | ya | TikTok for Developers › app Aurora |
+| AURORA_TIKTOK_CLIENT_SECRET | tidak | TikTok for Developers › app Aurora (bisa dilihat lagi) |
+| KV_URL, KV_REST_API_URL, KV_REST_API_TOKEN, KV_REST_API_READ_ONLY_TOKEN, REDIS_URL | tidak | dasbor Upstash (database KV proyek ini) |
+| BLOB_READ_WRITE_TOKEN | ya | hanya berlaku di Vercel Blob; diganti penyimpanan lain di VPS |
+| AURORA_OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY | tidak | dasbor tiap penyedia AI, buat kunci baru |
+| RESEND_API_KEY, AURORA_RESEND_ENABLED | tidak | Resend › API Keys |
+| MIDTRANS_SANDBOX_SERVER_KEY | tidak | Midtrans (sandbox) › Settings › Access Keys |
+| ADMIN_SECRET_KEY, CRON_SECRET, CRON_SECRET_KEY | tidak | buatan sendiri: `openssl rand -hex 32` |
+| AURORA_OWNER_IDS, AI_SYSTEM_PROMPT | ya (OWNER_IDS, PROMPT) | — |
+| NOMOR_HP_SAYA | tidak | nomor HP owner |
+
+Setiap kali kunci baru dibuat, simpan juga ke Keychain:
+`security add-generic-password -U -s aurofa-env -a NAMA -w 'NILAI'`.
+
+## 2. Yang terikat ke Vercel di kode
+
+- **Penyimpanan:** `@vercel/kv` adalah Upstash Redis lewat REST; tetap bisa dipakai dari VPS dengan
+  `KV_REST_API_URL` + `KV_REST_API_TOKEN` (data tidak perlu dipindah). `@vercel/blob` (dipakai 4 tempat)
+  perlu diganti ke penyimpanan lain (Cloudflare R2 / S3) atau disk VPS.
+- **Fungsi:** tiap file `api/*.js` adalah fungsi serverless (`export default function handler(req, res)`
+  dengan `req.query`, `req.body`, `res.status().json()`). Di VPS: satu server Node (Express) yang
+  memuat file-file itu per rute `/api/<nama>`, ditambah adaptor kecil untuk `req.query`/`req.body`/`res.json`.
+- **Alamat:** `vercel.json` `rewrites`, `redirects` dan `headers` dipindah ke nginx.
+- **Cron:** `/api/tiktok-cleanup` tiap hari 19.00 UTC (`0 19 * * *`) dipindah ke crontab.
+- **Halaman statis** (`*.html`, `assets/`, `app/`) disajikan nginx.
+
+## 3. Urutan pindah
+
+1. Siapkan VPS: Node LTS, nginx, certbot.
+2. Jalankan server Node dengan `.env` dari Keychain + kunci yang dibuat ulang (tabel di atas).
+3. Uji di subdomain sementara (mis. `baru.aurofa.com`): login Facebook, Ads, Google Ads, LinkedIn, Threads,
+   TikTok, `/api/visit`, `/traffic`. Alamat balik OAuth memakai `www.aurofa.com`, jadi uji sambungan
+   dilakukan setelah langkah 4 atau dengan menambah alamat balik sementara di tiap app.
+4. Ganti DNS `aurofa.com` dan `www` (Cloudflare) ke IP VPS, TTL rendah dulu.
+5. Setelah stabil: cabut kunci lama yang dibuat ulang, hapus proyek Vercel.
+
+Alamat balik di Meta, Google, LinkedIn dan TikTok tidak perlu diubah: semuanya `https://www.aurofa.com/...`.
+
+## Situs lain
+
+syafaa.com berjalan di Cloudflare Workers (repo `syafaa`). Secret-nya (`META_CAPI_TOKEN`, `META_DATASET_ID`,
+`META_ADS_TOKEN`, `META_AD_ACCOUNT`, email) juga tidak bisa dibaca balik dari Cloudflare; daftar dan
+sumbernya ada di README repo itu.
