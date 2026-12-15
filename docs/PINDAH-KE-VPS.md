@@ -1,13 +1,14 @@
 # Memindahkan aurofa.com dari Vercel ke VPS
 
-Dokumen ini tidak berisi nilai kunci. Nilai yang bisa dicadangkan ada di Keychain Mac owner
+Dokumen ini tidak berisi nilai kunci. **Semua 49 kunci** dicadangkan 15 Des 2026 ke Keychain Mac owner
 (layanan `aurofa-env`), dikeluarkan jadi `.env` dengan `sh ~/.config/aurofa/env-export.sh > .env`.
 
 ## 1. Kunci
 
-Vercel tidak pernah mengembalikan nilai kunci berjenis **sensitive** (API dan `vercel env pull`
-hanya memberi teks pengganti). Kunci jenis itu diambil ulang dari sumbernya atau dibuat baru.
-Membuat baru aman: pasang yang baru di server baru, uji, lalu cabut yang lama.
+Vercel tidak mengembalikan nilai kunci berjenis **sensitive** lewat API atau `vercel env pull`
+(hanya teks pengganti). Cadangan 15 Des diambil lewat fungsi sementara yang terenkripsi, lalu dihapus.
+Kunci yang ditambahkan setelah tanggal itu harus disimpan sendiri ke Keychain. Tabel di bawah = sumber
+untuk membuat ulang kunci (bila bocor atau dicabut); membuat baru aman: pasang, uji, cabut yang lama.
 
 **Wajib sama persis:** `AURORA_SESSION_SECRET`. Ia mengenkripsi sesi dan semua sambungan yang tersimpan
 (Facebook, Google Ads, LinkedIn, Threads, TikTok). Kalau berubah, semua pengguna harus login dan
@@ -17,26 +18,26 @@ menyambung ulang. Nilainya ada di Keychain.
 |---|---|---|
 | AURORA_SESSION_SECRET, AURORA_VERIFY_TOKEN | ya | buatan sendiri (jangan diganti SESSION_SECRET) |
 | AURORA_APP_ID, AURORA_APP_SECRET, AURORA_LOGIN_CONFIG_ID | ya | Meta app Aurora AI Agent 1211180407761002 › Pengaturan Dasar |
-| AURORA_THREADS_APP_SECRET | tidak | app Meta "Aurora AI Agent Threads" › Pengaturan Dasar › Tampilkan |
-| META_ACCESS_TOKEN, AURORA_CLIENT_WA_TOKEN | tidak | Meta Business › Pengguna sistem › Buat token |
+| AURORA_THREADS_APP_SECRET | ya | app Meta "Aurora AI Agent Threads" › Pengaturan Dasar › Tampilkan |
+| META_ACCESS_TOKEN, AURORA_CLIENT_WA_TOKEN | ya | Meta Business › Pengguna sistem › Buat token |
 | AURORA_META_DATASET_ID | ya | Events Manager, set data aurofa.com 1736649648168908 |
-| AURORA_META_CAPI_TOKEN | tidak | Events Manager › set data aurofa.com › Pengaturan › Buat token akses |
+| AURORA_META_CAPI_TOKEN | ya | Events Manager › set data aurofa.com › Pengaturan › Buat token akses |
 | AURORA_GOOGLE_CLIENT_ID, AURORA_YT_CLIENT_ID, AURORA_GADS_CLIENT_ID | ya | Google Cloud › Google Auth Platform › Clients |
-| AURORA_GOOGLE_CLIENT_SECRET, AURORA_YT_CLIENT_SECRET, AURORA_GADS_CLIENT_SECRET, GOOGLE_CLIENT_SECRET, GSC_CLIENT_SECRET | tidak | Google Cloud › Clients › client terkait › Add secret (lama dihapus setelah pindah) |
-| GOOGLE_CLIENT_ID, GSC_CLIENT_ID, GOOGLE_REFRESH_TOKEN, GSC_REFRESH_TOKEN, GOOGLE_CALENDAR_ID | tidak | client Google terkait; refresh token = izinkan ulang |
+| AURORA_GOOGLE_CLIENT_SECRET, AURORA_YT_CLIENT_SECRET, AURORA_GADS_CLIENT_SECRET, GOOGLE_CLIENT_SECRET, GSC_CLIENT_SECRET | ya | Google Cloud › Clients › client terkait › Add secret (lama dihapus setelah pindah) |
+| GOOGLE_CLIENT_ID, GSC_CLIENT_ID, GOOGLE_REFRESH_TOKEN, GSC_REFRESH_TOKEN, GOOGLE_CALENDAR_ID | ya | client Google terkait; refresh token = izinkan ulang |
 | AURORA_GADS_LOGIN_CUSTOMER | ya | akun pengelola Google Ads 784-844-1666 |
 | AURORA_LINKEDIN_CLIENT_ID | ya | LinkedIn Developers › app Aurora Pages 266882017 › Auth |
-| AURORA_LINKEDIN_CLIENT_SECRET | tidak | LinkedIn Developers › Auth › Show (bisa dilihat lagi) |
+| AURORA_LINKEDIN_CLIENT_SECRET | ya | LinkedIn Developers › Auth › Show (bisa dilihat lagi) |
 | AURORA_TIKTOK_CLIENT_KEY | ya | TikTok for Developers › app Aurora |
-| AURORA_TIKTOK_CLIENT_SECRET | tidak | TikTok for Developers › app Aurora (bisa dilihat lagi) |
-| KV_URL, KV_REST_API_URL, KV_REST_API_TOKEN, KV_REST_API_READ_ONLY_TOKEN, REDIS_URL | tidak | dasbor Upstash (database KV proyek ini) |
+| AURORA_TIKTOK_CLIENT_SECRET | ya | TikTok for Developers › app Aurora (bisa dilihat lagi) |
+| KV_URL, KV_REST_API_URL, KV_REST_API_TOKEN, KV_REST_API_READ_ONLY_TOKEN, REDIS_URL | ya | dasbor Upstash (database KV proyek ini) |
 | BLOB_READ_WRITE_TOKEN | ya | hanya berlaku di Vercel Blob; diganti penyimpanan lain di VPS |
-| AURORA_OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY | tidak | dasbor tiap penyedia AI, buat kunci baru |
-| RESEND_API_KEY, AURORA_RESEND_ENABLED | tidak | Resend › API Keys |
-| MIDTRANS_SANDBOX_SERVER_KEY | tidak | Midtrans (sandbox) › Settings › Access Keys |
-| ADMIN_SECRET_KEY, CRON_SECRET, CRON_SECRET_KEY | tidak | buatan sendiri: `openssl rand -hex 32` |
-| AURORA_OWNER_IDS, AI_SYSTEM_PROMPT | ya (OWNER_IDS, PROMPT) | — |
-| NOMOR_HP_SAYA | tidak | nomor HP owner |
+| AURORA_OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY | ya | dasbor tiap penyedia AI, buat kunci baru |
+| RESEND_API_KEY, AURORA_RESEND_ENABLED | ya | Resend › API Keys |
+| MIDTRANS_SANDBOX_SERVER_KEY | ya | Midtrans (sandbox) › Settings › Access Keys |
+| ADMIN_SECRET_KEY, CRON_SECRET, CRON_SECRET_KEY | ya | buatan sendiri: `openssl rand -hex 32` |
+| AURORA_OWNER_IDS, AI_SYSTEM_PROMPT | ya | — |
+| NOMOR_HP_SAYA | ya | nomor HP owner |
 
 Setiap kali kunci baru dibuat, simpan juga ke Keychain:
 `security add-generic-password -U -s aurofa-env -a NAMA -w 'NILAI'`.
