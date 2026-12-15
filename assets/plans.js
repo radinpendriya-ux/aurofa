@@ -1,4 +1,4 @@
-import {plans} from './catalog.js?v=3';
+import {plans} from './catalog.js?v=4';
 for(const [key,[title,description]] of Object.entries(plans)){
     const a=document.createElement('a');
     a.href='/portal?produk='+key;

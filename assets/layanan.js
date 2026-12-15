@@ -10,7 +10,7 @@ function update(){
 }
 for(const product of document.querySelectorAll('.offers article,.session')){
     service.add(new Option(product.querySelector('h3').textContent,product.id));
-    product.querySelector('a').onclick=()=>{service.value=product.id;update();};
+    [...product.querySelectorAll('a')].pop().onclick=()=>{service.value=product.id;update();};
 }
 if([...service.options].some(o=>o.value===location.hash.slice(1)))service.value=location.hash.slice(1);
 plan.oninput=update;

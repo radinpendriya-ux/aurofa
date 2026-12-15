@@ -1,4 +1,4 @@
-import {services,plans} from './catalog.js?v=3';
+import {services,plans} from './catalog.js?v=4';
 const admin=location.pathname.replace(/\/$/,'')==='/admin';
 const root=document.querySelector('#panel'), alertBox=document.querySelector('#message');
 const money=n=>'Rp'+n.toLocaleString('id-ID');
