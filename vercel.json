@@ -97,6 +97,10 @@
   ],
   "rewrites": [
     {
+      "source": "/favicon.ico",
+      "destination": "/assets/aurora-brand.jpg"
+    },
+    {
       "source": "/api/tiktok-callback",
       "destination": "/api/aurora?a=tiktokCallback"
     },
