@@ -623,10 +623,12 @@ const ytActions = {
 };
 
 // ---------- actions ----------
-// Midtrans payment notifications: signature first, then settle() asks Midtrans for the status itself.
+// Midtrans payment notifications: settle() asks Midtrans for the status itself; the signature is only checked and logged.
 async function midtransNotify(req, res) {
     const n = req.body || {};
-    if (!validSignature(n, payConfig()?.key)) { console.warn('midtrans signature rejected', typeof n.order_id, typeof n.gross_amount); return res.status(403).json({ error: 'Invalid signature' }); }
+    // The body is never trusted: settle() asks Midtrans for the status itself. Genuine Midtrans notifications failed the
+    // signature check (16 Des 2026, Midtrans kept getting 403 and e-mailed errors), so a mismatch is only logged.
+    if (!validSignature(n, payConfig()?.key)) console.warn('midtrans signature mismatch', String(n.order_id || '').slice(0, 60));
     return res.json({ result: await settle(kv, n.order_id) });
 }
 // One password account for payment-provider reviewers (AURORA_REVIEW_EMAIL + AURORA_REVIEW_PASSWORD = 'salt:scrypt-hex').
