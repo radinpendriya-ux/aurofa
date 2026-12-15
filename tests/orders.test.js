@@ -93,3 +93,15 @@ test('fixed-price sessions are invoiced at once and paid only when Midtrans conf
     const project=await orders(db,user,{op:'new',product:'aplikasi',brief:'App'},false,pay);
     await assert.rejects(orders(db,user,{op:'pay',id:project.id},false,pay),{status:403});
 });
+test('fixed-price packages are invoiced at once with their own scope; projects wait for a quote',async()=>{
+    const db=fixture();
+    await orders(db,user,{op:'new',product:'landing',brief:'Promo kelas'});
+    await orders(db,user,{op:'new',product:'android',brief:'Absensi'});
+    const rows=(await orders(db,user,{op:'list'})).rows;
+    const landing=rows.find(r=>r.product==='landing'),android=rows.find(r=>r.product==='android');
+    assert.equal(landing.amount,1500000);assert.match(landing.scope,/landing page/);assert.equal(landing.state,'Disepakati');
+    assert.equal(android.state,'Diajukan');assert.equal(android.amount,undefined);
+    await assert.rejects(orders(db,user,{op:'quote',id:landing.id,version:1,amount:1500000,scope:'x'},true),{status:403});
+    await assert.rejects(orders(db,user,{op:'quote',id:android.id,version:1,amount:11000000,scope:'x'},true),{status:400});
+    await orders(db,user,{op:'cancel',id:landing.id,version:1});
+});

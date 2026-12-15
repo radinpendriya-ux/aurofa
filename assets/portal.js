@@ -1,4 +1,4 @@
-import {services,plans} from './catalog.js';
+import {services,plans} from './catalog.js?v=3';
 const admin=location.pathname.replace(/\/$/,'')==='/admin';
 const root=document.querySelector('#panel'), alertBox=document.querySelector('#message');
 const money=n=>'Rp'+n.toLocaleString('id-ID');
@@ -68,13 +68,13 @@ function orderForm(){
     const form=add(box,'form');
     const select=add(add(form,'label','Layanan atau produk'),'select');
     for(const [key,[title,amount]] of Object.entries({...services,...plans})){
-        select.add(new Option(title+' · '+(services[key]?(amount>=1500000?'mulai ':'')+money(amount):'daftar minat'),key,false,key===requested));
+        select.add(new Option(title+' · '+(services[key]?(services[key][2]?'':'mulai ')+money(amount):'daftar minat'),key,false,key===requested));
     }
     const brief=input(form,'Jelaskan kebutuhan dan waktu yang Anda inginkan');
     const draft='orderDraft:'+select.value;
     brief.value=sessionStorage.getItem(draft)||'';
     sessionStorage.removeItem(draft);
-    add(form,'p','Jangan sertakan sandi atau data pribadi pihak lain. Sesi daring berharga tetap langsung mendapat tagihan dan dapat dibayar di portal; jadwalnya kami konfirmasi lewat email. Proyek aplikasi, otomasi dan AI Agent gratis diajukan: kami kirim penawaran tertulis dulu, lalu tagihan terbit setelah Anda menyetujuinya.');
+    add(form,'p','Jangan sertakan sandi atau data pribadi pihak lain. Layanan berharga tetap (sesi daring, landing page, publikasi Google Play) langsung mendapat tagihan dan dapat dibayar di portal; jadwalnya kami konfirmasi lewat email. Proyek aplikasi, website, otomasi dan AI Agent gratis diajukan: kami kirim penawaran tertulis dulu, lalu tagihan terbit setelah Anda menyetujuinya.');
     link(form,'Ketentuan layanan','/terms');
     link(form,'Privasi','/privacy');
     submit(form,'Kirim pengajuan',()=>({op:'new',product:select.value,brief:brief.value}));
@@ -108,7 +108,7 @@ function detail(parent,row){
         if(row.state==='Diajukan'){
             const form=add(box,'form');
             const n=add(add(form,'label','Harga final dalam rupiah'),'input');
-            n.type='number';n.min=n.value=services[row.product][1];n.required=true;n.readOnly=+n.min<1500000;
+            n.type='number';n.min=n.value=services[row.product][1];n.required=true;n.readOnly=!!services[row.product][2];
             const scope=input(form,'Hasil pekerjaan, jadwal dan ketentuan');
             submit(form,'Terbitkan penawaran',()=>change('quote',{amount:Number(n.value),scope:scope.value}));
         }
@@ -134,7 +134,7 @@ function detail(parent,row){
         }
         button(box,row.paidAt?'Cetak / simpan kuitansi PDF':'Cetak / simpan tagihan PDF',()=>receipt(row));
     }
-    if(['Diajukan','Penawaran','Minat'].includes(row.state)||(!admin&&row.state==='Disepakati'&&!row.paidAt&&row.amount<1500000))button(box,'Batalkan',()=>{if(confirm('Batalkan permintaan ini?'))run(change('cancel'))});
+    if(['Diajukan','Penawaran','Minat'].includes(row.state)||(!admin&&row.state==='Disepakati'&&!row.paidAt&&!!services[row.product]?.[2]))button(box,'Batalkan',()=>{if(confirm('Batalkan permintaan ini?'))run(change('cancel'))});
 }
 function render({rows,email,more,payMode:mode}){
     payMode=mode;

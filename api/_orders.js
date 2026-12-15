@@ -1,7 +1,7 @@
 import {notify} from './_notify.js';
 import {randomUUID} from 'node:crypto';
 import {seal,unseal} from './_accounts.js';
-import {services,plans} from '../assets/catalog.js';
+import {services,plans,fixedScope} from '../assets/catalog.js';
 import {snapCheckout,paymentStatus,payConfig} from './_midtrans.js';
 
 const all='orders:v1';
@@ -24,8 +24,7 @@ const replace=`
 if redis.call('get',KEYS[1])~=ARGV[1] then return 0 end
 redis.call('set',KEYS[1],ARGV[2])
 return 1`;
-// Fixed-price online sessions are invoiced as soon as they are ordered; projects wait for a written quote.
-export const SESSION_LIMIT=1500000;
+// Fixed-price services are invoiced as soon as they are ordered; projects wait for a written quote.
 export const SESSION_SCOPE='Satu sesi daring melalui Google Meet. Jadwal dikonfirmasi Aurora melalui email dalam satu hari kerja setelah pembayaran. Pembatalan sebelum sesi: dana dikembalikan penuh.';
 const realPay={checkout:snapCheckout,status:paymentStatus,config:()=>payConfig()};
 const payable=row=>row.invoiceAt&&!row.paidAt&&['Disepakati','Dikerjakan'].includes(row.state);
@@ -65,7 +64,7 @@ export async function orders(db,user,body,admin=false,pay=realPay){
         if(!interest&&!Object.hasOwn(services,product)) fail(400,'Layanan tidak tersedia.');
         const row={uid:user.id,email:user.email,id:randomUUID(),product,brief:field(body.brief),created:now,
             version:1,state:interest?'Minat':'Diajukan',history:[]};
-        if(!interest&&services[product][1]<SESSION_LIMIT)Object.assign(row,{state:'Disepakati',amount:services[product][1],scope:SESSION_SCOPE,invoiceAt:now});
+        if(!interest&&services[product][2])Object.assign(row,{state:'Disepakati',amount:services[product][1],scope:fixedScope[product]||SESSION_SCOPE,invoiceAt:now});
         const result=await db.eval(create,[key(row.id),all,mine(user.id),mine(user.id)+':limit'],[seal(row),now,row.id]);
         if(result!==1) fail(429,'Batas pengajuan tercapai. Hubungi admin@aurofa.com.');
         await Promise.all([notify('new',row.email,row.id),notify('admin',null,row.id)]);
@@ -94,15 +93,15 @@ export async function orders(db,user,body,admin=false,pay=realPay){
     }
     if(body.version!==row.version) fail(409,'Data berubah. Muat ulang halaman.');
     if(admin&&op==='quote'&&row.state==='Diajukan'){
-        const price=services[row.product][1];
-        if(!Number.isSafeInteger(body.amount)||body.amount<price||body.amount>1e12||(price<1500000&&body.amount!==price)) fail(400,'Periksa harga layanan.');
+        const [,price,fixed]=services[row.product];
+        if(!Number.isSafeInteger(body.amount)||body.amount<price||body.amount>1e12||(fixed&&body.amount!==price)) fail(400,'Periksa harga layanan.');
         row.amount=body.amount;
         row.scope=field(body.scope);
         row.state='Penawaran';
     }else if(!admin&&op==='accept'&&row.state==='Penawaran'){
         row.state='Disepakati';
         row.invoiceAt=now;
-    }else if(op==='cancel'&&(['Minat','Diajukan','Penawaran'].includes(row.state)||(!admin&&row.state==='Disepakati'&&!row.paidAt&&row.scope===SESSION_SCOPE))){
+    }else if(op==='cancel'&&(['Minat','Diajukan','Penawaran'].includes(row.state)||(!admin&&row.state==='Disepakati'&&!row.paidAt&&!!services[row.product]?.[2]))){
         row.state='Dibatalkan';
     }else if(admin&&op==='progress'&&['Disepakati','Dikerjakan'].includes(row.state)){
         row.state=body.done?'Selesai':'Dikerjakan';
