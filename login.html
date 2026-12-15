@@ -27,6 +27,13 @@ aside{border:0;border-top:1px solid #dee6f3;padding:20px 0 0;margin-top:24px}
 <button class="primary" type="submit">Lanjutkan dengan Google →</button>
 <small>Kosongkan email untuk memilih akun di Google. Akses Drive, Tasks dan Kalender diminta terpisah.</small>
 </form>
+<details><summary>Akun uji untuk peninjau pembayaran</summary>
+<form method="post" action="/api/work?a=reviewLogin">
+<label>Email<input name="email" type="email" maxlength="200" required autocomplete="username" autocapitalize="none"></label>
+<label>Sandi<input name="password" type="password" maxlength="200" required autocomplete="current-password"></label>
+<button class="primary" type="submit">Masuk ke ruang pelanggan →</button>
+<small>Hanya untuk akun uji yang diberikan Aurora. Pelanggan masuk dengan Google.</small>
+</form></details>
 <aside><strong>Mengelola media sosial?</strong><p>Gunakan akun bisnis yang memiliki akses ke Halaman Anda.</p>
 <a href="/app">Masuk dengan Facebook untuk Bisnis →</a></aside>
 </div>
@@ -37,7 +44,9 @@ const message = new Map([
     ['new','Akun belum terdaftar. Pilih Daftar dengan Google untuk membuat akun.'],
     ['mismatch','Akun Google tidak cocok. Pilih akun yang sesuai dengan email terdaftar.'],
     ['cancelled','Login dibatalkan. Anda dapat mencoba lagi.'],
-    ['email','Periksa kembali alamat email Anda.']
+    ['email','Periksa kembali alamat email Anda.'],
+    ['review','Email atau sandi akun uji salah.'],
+    ['wait','Terlalu banyak percobaan. Coba lagi dalam 15 menit.']
 ]).get(new URLSearchParams(location.search).get('error'));
 if(message){
     const issue=document.getElementById('issue');

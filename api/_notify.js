@@ -8,6 +8,7 @@ export async function notify(event,email,id,request=fetch,env=process.env){
         accept:'Penawaran telah disetujui. Tagihan tersedia di portal.',
         progress:'Ada perkembangan baru pada proyek Anda.',
         cancel:'Pengajuan Anda telah dibatalkan.',
+        paid:'Pembayaran Anda telah kami terima melalui Midtrans. Kuitansi tersedia di portal.',
         admin:'Ada pembaruan pesanan pelanggan. Buka dashboard pemilik untuk meninjaunya.'
     };
     if(!Object.hasOwn(messages,event))return 'disabled';

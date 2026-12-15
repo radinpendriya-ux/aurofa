@@ -4,7 +4,7 @@ const root=document.querySelector('#panel'), alertBox=document.querySelector('#m
 const money=n=>'Rp'+n.toLocaleString('id-ID');
 const date=t=>new Date(t).toLocaleDateString('id-ID',{dateStyle:'long',timeZone:'Asia/Jakarta'});
 const productName=p=>(services[p]||plans[p])[0];
-let offset=0,busy=false;
+let offset=0,busy=false,payMode=null;
 function add(parent,tag,text,cls){
     const el=document.createElement(tag);
     if(text!=null) el.textContent=text;
@@ -74,7 +74,7 @@ function orderForm(){
     const draft='orderDraft:'+select.value;
     brief.value=sessionStorage.getItem(draft)||'';
     sessionStorage.removeItem(draft);
-    add(form,'p','Jangan sertakan sandi atau data pribadi pihak lain. Pengajuan ini gratis. Tim kami akan meninjau permintaan Anda di portal.');
+    add(form,'p','Jangan sertakan sandi atau data pribadi pihak lain. Sesi daring berharga tetap langsung mendapat tagihan dan dapat dibayar di portal; jadwalnya kami konfirmasi lewat email. Proyek aplikasi, otomasi dan AI Agent gratis diajukan: kami kirim penawaran tertulis dulu, lalu tagihan terbit setelah Anda menyetujuinya.');
     link(form,'Ketentuan layanan','/terms');
     link(form,'Privasi','/privacy');
     submit(form,'Kirim pengajuan',()=>({op:'new',product:select.value,brief:brief.value}));
@@ -89,7 +89,7 @@ function receipt(row){
     add(area,'h2',productName(row.product));
     add(area,'p',row.scope);
     add(area,'h2','Total '+money(row.amount));
-    add(area,'p','Belum dibayar. Tagihan ini bukan bukti pembayaran. Hubungi Aurora sebelum melakukan pembayaran.');
+    add(area,'p',row.paidAt?'Lunas '+date(row.paidAt)+' melalui Midtrans · '+row.paidRef:'Belum dibayar. Bayar melalui tombol Bayar di portal Aurora (Midtrans). Tagihan ini bukan bukti pembayaran.');
     window.print();
 }
 function detail(parent,row){
@@ -121,12 +121,23 @@ function detail(parent,row){
         button(box,'Setujui penawaran',()=>{if(confirm('Setujui biaya '+money(row.amount)+' dan lingkup pekerjaan di atas? Tidak ada pemotongan otomatis.'))run(change('accept'))});
     }
     if(row.invoiceAt){
-        add(box,'p','Pembayaran online belum dibuka.');
-        button(box,'Cetak / simpan tagihan PDF',()=>receipt(row));
+        if(row.paidAt)add(box,'p','Lunas '+date(row.paidAt)+' melalui Midtrans.');
+        else if(admin)add(box,'p','Belum dibayar.');
+        else if(['Disepakati','Dikerjakan'].includes(row.state)&&payMode){
+            add(box,'p','Bayar dengan QRIS, GoPay, transfer bank atau virtual account melalui halaman aman Midtrans.'+(payMode==='sandbox'?' Mode uji (sandbox): tidak ada uang sungguhan yang ditarik.':''));
+            button(box,'Bayar '+money(row.amount),async()=>{
+                alertBox.textContent='Membuka Midtrans…';
+                try{const {url}=await api({op:'pay',id:row.id});location.assign(url)}
+                catch(e){alertBox.textContent=e.message}
+            });
+            if(row.payment)button(box,'Periksa status pembayaran',()=>run({op:'check',id:row.id}));
+        }
+        button(box,row.paidAt?'Cetak / simpan kuitansi PDF':'Cetak / simpan tagihan PDF',()=>receipt(row));
     }
-    if(['Diajukan','Penawaran','Minat'].includes(row.state))button(box,'Batalkan',()=>{if(confirm('Batalkan permintaan ini?'))run(change('cancel'))});
+    if(['Diajukan','Penawaran','Minat'].includes(row.state)||(!admin&&row.state==='Disepakati'&&!row.paidAt&&row.amount<1500000))button(box,'Batalkan',()=>{if(confirm('Batalkan permintaan ini?'))run(change('cancel'))});
 }
-function render({rows,email,more}){
+function render({rows,email,more,payMode:mode}){
+    payMode=mode;
     root.replaceChildren();
     const userMenu=document.querySelector('.user');
     userMenu.replaceChildren();
@@ -141,7 +152,7 @@ function render({rows,email,more}){
         orderForm();
     }else{
         link(userMenu,'Inbox','/app');
-        add(root,'p',new Set(rows.map(r=>r.uid)).size+' pelanggan di halaman ini · Nilai disepakati '+money(rows.reduce((sum,r)=>sum+(r.invoiceAt?r.amount:0),0))+' · Pembayaran nyata belum aktif');
+        add(root,'p',new Set(rows.map(r=>r.uid)).size+' pelanggan di halaman ini · Nilai disepakati '+money(rows.reduce((sum,r)=>sum+(r.invoiceAt?r.amount:0),0))+' · Midtrans '+(mode||'belum aktif'));
         link(root,'Statistik situs','/traffic');link(root,'Uji Midtrans','/sandbox');
     }
     add(root,'h2',admin?'Permintaan pelanggan':'Pesanan dan proyek');
@@ -160,4 +171,6 @@ function render({rows,email,more}){
 }
 window.addEventListener("pageshow",e=>{if(e.persisted)run()});
 window.addEventListener("pagehide",()=>{root.replaceChildren();document.querySelector("#invoice").replaceChildren()});
-run();
+// Back from Midtrans (?order_id=<order>-<attempt>): ask the server, which asks Midtrans, before showing the status.
+const back=/^([a-f0-9-]{36})-\d{1,2}$/.exec(new URLSearchParams(location.search).get('order_id')||'');
+if(back&&!admin){history.replaceState(null,'','/portal');run({op:'check',id:back[1]})}else run();

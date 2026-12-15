@@ -25,9 +25,9 @@ function fixture(){
 }
 test('customer isolation, price validation, consent, revision conflict and deletion',async()=>{
     const db=fixture();
-    const {id}=await orders(db,user,{op:'new',product:'operator',brief:'Test',amount:1});
+    const {id}=await orders(db,user,{op:'new',product:'otomasi',brief:'Test',amount:1});
     assert.equal((await orders(db,other,{op:'list'})).rows.length,0);
-    const quote={op:'quote',id,scope:'Friday',version:1,amount:250000};
+    const quote={op:'quote',id,scope:'Friday',version:1,amount:2500000};
     await assert.rejects(orders(db,user,quote),{status:403});
     await assert.rejects(orders(db,user,{...quote,amount:100},true),{status:400});
     await orders(db,other,quote,true);
@@ -39,7 +39,7 @@ test('customer isolation, price validation, consent, revision conflict and delet
     const [row]=(await orders(db,user,{op:'list'})).rows;
     assert.ok(row.invoiceAt);
     assert.equal(row.state,'Selesai');
-    assert.equal(row.amount,250000);
+    assert.equal(row.amount,2500000);
     await eraseOrders(db,user.id);
     assert.equal((await orders(db,other,{op:'list'},true)).rows.length,0);
 });
@@ -65,4 +65,31 @@ test('transactional emails are opt-in and only use a controlled template',async(
     assert.ok(!sent.body.includes('fixture'));
     await notify('admin','test@example.org','ref',send,config);
     assert.equal(JSON.parse(sent.body).to[0],'admin@aurofa.com');
+});
+test('fixed-price sessions are invoiced at once and paid only when Midtrans confirms the amount',async()=>{
+    const db=fixture();
+    const config={live:false,key:'SB-Mid-server-x'};
+    let created=0,state='pending';
+    const pay={config:()=>config,checkout:async(o)=>{created++;assert.equal(o.amount,150000);assert.match(o.orderId,/^[a-f0-9-]{36}-1$/);return 'https://app.sandbox.midtrans.com/snap/v4/redirection/t'},
+        status:async(orderId,amount)=>{assert.equal(amount,150000);return state}};
+    const {id}=await orders(db,user,{op:'new',product:'konsultasi',brief:'Setup'},false,pay);
+    let [row]=(await orders(db,user,{op:'list'},false,pay)).rows;
+    assert.equal(row.state,'Disepakati');assert.equal(row.amount,150000);assert.ok(row.invoiceAt);
+    await assert.rejects(orders(db,other,{op:'pay',id},false,pay),{status:404});
+    const {url}=await orders(db,user,{op:'pay',id},false,pay);
+    assert.ok(url.startsWith('https://app.sandbox.midtrans.com/'));
+    await orders(db,user,{op:'pay',id},false,pay);
+    assert.equal(created,1);
+    const {settle}=await import('../api/_orders.js');
+    assert.equal(await settle(db,id+'-1',pay),'pending');
+    assert.equal(await settle(db,id+'-9',pay),'ignored');
+    assert.equal(await settle(db,'other',pay),'ignored');
+    state='paid';
+    await orders(db,user,{op:'check',id},false,pay);
+    [row]=(await orders(db,user,{op:'list'},false,pay)).rows;
+    assert.ok(row.paidAt);assert.equal(row.paidRef,id+'-1');
+    await assert.rejects(orders(db,user,{op:'pay',id},false,pay),{status:403});
+    await assert.rejects(orders(db,user,{op:'cancel',id,version:row.version},false,pay),{status:403});
+    const project=await orders(db,user,{op:'new',product:'aplikasi',brief:'App'},false,pay);
+    await assert.rejects(orders(db,user,{op:'pay',id:project.id},false,pay),{status:403});
 });

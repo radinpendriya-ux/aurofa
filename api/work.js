@@ -1,5 +1,6 @@
 import {notify} from './_notify.js';
-import {orders,eraseOrders} from './_orders.js';
+import {orders,eraseOrders,settle} from './_orders.js';
+import {payConfig,validSignature} from './_midtrans.js';
 import { business, scopes as businessScopes } from './_business.js';
 import { allowedWrite, same, cookieValue } from './_security.js';
 // Aurora Work: projects, tasks and a calendar for any Google account, with an AI assistant (OpenAI) that can act on them.
@@ -622,8 +623,40 @@ const ytActions = {
 };
 
 // ---------- actions ----------
+// Midtrans payment notifications: signature first, then settle() asks Midtrans for the status itself.
+async function midtransNotify(req, res) {
+    const n = req.body || {};
+    if (!validSignature(n, payConfig()?.key)) return res.status(403).json({ error: 'Invalid signature' });
+    return res.json({ result: await settle(kv, n.order_id) });
+}
+// One password account for payment-provider reviewers (AURORA_REVIEW_EMAIL + AURORA_REVIEW_PASSWORD = 'salt:scrypt-hex').
+// Unset either variable to switch it off. It only opens the customer portal; it has no Google access.
+async function reviewLogin(req, res) {
+    const email = normEmail(req.body?.email), password = String(req.body?.password || '');
+    const [salt, hash] = String(process.env.AURORA_REVIEW_PASSWORD || '').split(':');
+    const target = normEmail(process.env.AURORA_REVIEW_EMAIL);
+    if (!target || !salt || !hash) return res.redirect(303, '/login?error=review');
+    const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+    const tries = `work:review:try:${crypto.createHash('sha256').update(ip).digest('hex').slice(0, 32)}`;
+    const count = await kv.incr(tries);
+    if (count === 1) await kv.expire(tries, 900);
+    if (count > 5) return res.redirect(303, '/login?error=wait');
+    const given = crypto.scryptSync(password.slice(0, 200), salt, 32).toString('hex');
+    if (!same(email, target) || !same(given, hash)) return res.redirect(303, '/login?error=review');
+    await kv.del(tries);
+    const uid = 'r' + crypto.createHash('sha256').update(target).digest('hex').slice(0, 24);
+    if (!(await loadUser(uid))) {
+        await saveUser({ id: uid, email: target, name: 'Peninjau pembayaran', picture: null, scopes: [], connectedAt: new Date().toISOString() });
+        await kv.set(emailKey(target), uid, { nx: true });
+    }
+    setCookies(res, sessionCookie(uid));
+    return res.redirect(303, '/portal');
+}
+
 const actions = {
     orders: (req,res,user) => orders(kv,user,req.body || {}),
+    midtransNotify,
+    reviewLogin,
     // Identity only. Do not request offline access or replace existing integration grants.
     async identify(req, res) {
         if (!CLIENT_ID || !CLIENT_SECRET) throw fail(500, 'Google sign-in is not set up');
@@ -815,9 +848,13 @@ export default async function handler(req, res) {
     if (!SECRET) return res.status(500).json({ error: 'Session secret is not set' });
     const reads = ['login', 'callback', 'me', 'tasks', 'events', 'projects', 'project', 'ytConnect', 'ytCallback', 'ytOverview', 'ytVideos', 'ytComments'];
     if (req.method !== (reads.includes(name) ? 'GET' : 'POST')) return res.status(405).json({ error: 'Method not allowed' });
+    if (name === 'midtransNotify') {
+        try { return await midtransNotify(req, res); }
+        catch { return res.status(500).json({ error: 'Try again' }); }
+    }
     if (req.method === 'POST' && !allowedWrite(req.headers)) return res.status(403).json({ error: 'Please use Aurora directly.' });
     try {
-        if (name === 'identify' || name === 'login' || name === 'callback' || name === 'logout' || name === 'ytCallback') {
+        if (name === 'identify' || name === 'reviewLogin' || name === 'login' || name === 'callback' || name === 'logout' || name === 'ytCallback') {
             const out = await action(req, res);
             return res.writableEnded ? undefined : res.json(out);
         }

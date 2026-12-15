@@ -109,6 +109,10 @@
       "destination": "/api/aurora?a=googleAdsCallback"
     },
     {
+      "source": "/api/midtrans-notify",
+      "destination": "/api/work?a=midtransNotify"
+    },
+    {
       "source": "/api/google-callback",
       "destination": "/api/work?a=callback"
     },

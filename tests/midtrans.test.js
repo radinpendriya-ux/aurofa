@@ -21,3 +21,22 @@ test('owner only, fixed sandbox order, no duplicates, verify amount and provider
     assert.equal((await status({})).state,'settlement');
     assert.equal((await status({fraud_status:'challenge'})).state,'review');
 });
+test('payment config, signature and status checks',async()=>{
+    const {payConfig,validSignature,paymentStatus}=await import('../api/_midtrans.js');
+    assert.equal(payConfig({}),null);
+    assert.equal(payConfig({MIDTRANS_SANDBOX_SERVER_KEY:'SB-Mid-server-a'}).live,false);
+    assert.equal(payConfig({MIDTRANS_ENV:'production',MIDTRANS_SANDBOX_SERVER_KEY:'SB-Mid-server-a'}),null);
+    assert.equal(payConfig({MIDTRANS_ENV:'production',MIDTRANS_SERVER_KEY:'Mid-server-b'}).api,'https://api.midtrans.com');
+    const crypto=await import('node:crypto');
+    const n={order_id:'o-1',status_code:'200',gross_amount:'150000.00'};
+    n.signature_key=crypto.createHash('sha512').update('o-1200150000.00k').digest('hex');
+    assert.ok(validSignature(n,'k'));
+    assert.ok(!validSignature({...n,gross_amount:'1.00'},'k'));
+    assert.ok(!validSignature(n,undefined));
+    const cfg={api:'https://api.sandbox.midtrans.com',key:'SB-Mid-server-a'};
+    const st=d=>paymentStatus('o-1',150000,cfg,async()=>Response.json({order_id:'o-1',currency:'IDR',gross_amount:'150000.00',...d}));
+    assert.equal(await st({transaction_status:'settlement'}),'paid');
+    assert.equal(await st({transaction_status:'settlement',gross_amount:'1.00'}),'unknown');
+    assert.equal(await st({transaction_status:'capture',fraud_status:'challenge'}),'capture');
+    assert.equal(await st({transaction_status:'pending'}),'pending');
+});
