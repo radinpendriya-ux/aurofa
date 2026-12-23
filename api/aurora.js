@@ -5,7 +5,7 @@ import { desk } from './_desk.js';
 // One serverless function, routed by ?a=. A business signs in with Facebook Login for Business, picks one Page (and
 // its linked Instagram account), then reads and answers Messenger / Instagram DMs, moderates comments and reads
 // insights. Tokens live encrypted in Vercel KV, keyed by the Facebook user; the browser only holds a signed session.
-import { allowedWrite, cookieValue, same, startLink, finishLink, ownedBy } from './_security.js';
+import { allowedWrite, cookieValue, same, startLink, finishLink, ownedBy, renewOnce } from './_security.js';
 import { key, userKey, hiddenKey, loadUser, seal, unseal, eraseAccount, changeGrant } from './_accounts.js';
 import { kv } from '@vercel/kv';
 import crypto from 'node:crypto';
@@ -179,16 +179,21 @@ const tiktokProfile = (user) => (user.selected && user.tiktokByPage?.[user.selec
 async function tiktokOf(user) {
     const profile = tiktokProfile(user);
     if (!profile) return null;
-    const stored = await kv.get(`aurora:tiktok:${profile.openId}`);
-    const t = ownedBy(stored, user.id) && stored.data ? unseal(stored.data) : null;
-    if (!t) return null;
-    if (t.accessExp < Date.now() + 120e3) {
+    const grant = `aurora:tiktok:${profile.openId}`;
+    const read = async () => {
+        const stored = await kv.get(grant);
+        return ownedBy(stored, user.id) && stored.data ? { stored, t: unseal(stored.data) } : null;
+    };
+    const stale = ({ t }) => t.accessExp < Date.now() + 120e3;
+    let current = await read();
+    if (current && stale(current)) current = await renewOnce(kv, grant + ':renewing', { read, stale, renew: async ({ stored, t }) => {
         if (t.refreshExp < Date.now()) return null;
+        // Every renewal returns a new refresh token and voids the previous one: always keep the one just returned.
         const fresh = await tiktokToken({ grant_type: 'refresh_token', refresh_token: t.refresh });
-        Object.assign(t, { access: fresh.access_token, accessExp: Date.now() + fresh.expires_in * 1000, refresh: fresh.refresh_token, refreshExp: Date.now() + fresh.refresh_expires_in * 1000, scope: fresh.scope });
-        if (!await changeGrant(`aurora:tiktok:${profile.openId}`, user.id, stored.data, seal(t))) return null;
-    }
-    return t;
+        Object.assign(t, { access: fresh.access_token, accessExp: Date.now() + fresh.expires_in * 1000, refresh: fresh.refresh_token || t.refresh, refreshExp: fresh.refresh_expires_in ? Date.now() + fresh.refresh_expires_in * 1000 : t.refreshExp, scope: fresh.scope || t.scope });
+        return await changeGrant(grant, user.id, stored.data, seal(t)) ? { stored, t } : null;
+    } });
+    return current?.t || null;
 }
 function mustTiktok(t) {
     if (!t) throw Object.assign(new Error('Connect TikTok in Settings first.'), { status: 409 });

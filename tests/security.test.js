@@ -57,3 +57,32 @@ test('cleanup traverses pages, retaining new, unrelated and invalid records', as
     assert.deepEqual(removed, ['https://store/tiktok/a', 'https://store/tiktok/b']);
     await assert.rejects(cleanupVideos(list, async () => { throw Error('unavailable'); }, now));
 });
+
+test('two requests renewing a rotating token at once renew it only once', async () => {
+    const { renewOnce } = await import('../api/_security.js');
+    const store = new Map([['grant', { token: 'old', stale: true }]]);
+    const db = {
+        async set(k, v, { nx }) { if (nx && store.has(k)) return null; store.set(k, v); return 'OK'; },
+        async del(k) { store.delete(k); },
+    };
+    const sent = [];
+    const steps = {
+        read: async () => store.get('grant'),
+        stale: g => g.stale,
+        renew: async g => {
+            sent.push(g.token);
+            await new Promise(r => setTimeout(r, 20));
+            const next = { token: 'new', stale: false };
+            store.set('grant', next);
+            return next;
+        },
+    };
+    const [a, b] = await Promise.all([renewOnce(db, 'lock', steps, ms => new Promise(r => setTimeout(r, ms / 50))), renewOnce(db, 'lock', steps, ms => new Promise(r => setTimeout(r, ms / 50)))]);
+    assert.deepEqual(sent, ['old']);
+    assert.equal(a.token, 'new');
+    assert.equal(b.token, 'new');
+    assert.ok(!store.has('lock'));
+    store.set('grant', { token: 'x', stale: false });
+    assert.equal((await renewOnce(db, 'lock', steps)).token, 'x');
+    assert.deepEqual(sent, ['old']);
+});

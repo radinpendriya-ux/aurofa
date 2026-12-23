@@ -55,3 +55,19 @@ export async function cleanupVideos(list, remove, now = Date.now()) {
     } while (cursor);
     return count;
 }
+
+// One token renewal at a time per grant: TikTok voids the old refresh token on every renewal (rotation, required by
+// 31 Jan 2027), so two requests renewing at once would break the connection. The grant is read again inside the lock;
+// a request that waited uses the token the other one just saved instead of renewing with the voided one.
+export async function renewOnce(db, lockKey, { read, stale, renew }, wait = ms => new Promise(r => setTimeout(r, ms))) {
+    let locked = false;
+    for (let i = 0; i < 20 && !(locked = !!await db.set(lockKey, 1, { nx: true, ex: 15 })); i++) await wait(500);
+    try {
+        const current = await read();
+        if (!current || !stale(current)) return current;
+        if (!locked) throw Object.assign(new Error('Access is being renewed. Please try again.'), { status: 503 });
+        return await renew(current);
+    } finally {
+        if (locked) await db.del(lockKey);
+    }
+}
