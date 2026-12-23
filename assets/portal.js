@@ -124,7 +124,7 @@ function detail(parent,row){
         if(row.paidAt)add(box,'p','Lunas '+date(row.paidAt)+' melalui Midtrans.');
         else if(admin)add(box,'p','Belum dibayar.');
         else if(['Disepakati','Dikerjakan'].includes(row.state)&&payMode){
-            add(box,'p','Bayar dengan QRIS, GoPay, transfer bank atau virtual account melalui halaman aman Midtrans.'+(payMode==='sandbox'?' Mode uji (sandbox): tidak ada uang sungguhan yang ditarik.':''));
+            add(box,'p','Bayar melalui halaman aman Midtrans: virtual account bank atau GoPay; metode yang tersedia tampil di sana.'+(payMode==='sandbox'?' Mode uji (sandbox): tidak ada uang sungguhan yang ditarik.':''));
             button(box,'Bayar '+money(row.amount),async()=>{
                 alertBox.textContent='Membuka Midtrans…';
                 try{const {url}=await api({op:'pay',id:row.id});location.assign(url)}
