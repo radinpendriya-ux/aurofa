@@ -18,7 +18,9 @@ the way back.
 
 ## Deploy
 
-`bash deploy/vps/deploy.sh aurofa` or `... syafaa` (copies the tree, rebuilds that container). A push to GitHub
+`bash deploy/vps/deploy.sh aurofa` or `... syafaa` (copies the tree, rebuilds that container). No downtime: Caddy holds
+requests up to 15 s while the container is replaced (tested 27 Dec: 106/106 answered during two recreates), and
+dockerd has live-restore, so a Docker restart keeps the containers running. A push to GitHub
 still deploys Vercel / the Worker, which no longer serve the domains.
 
 ## Secrets
