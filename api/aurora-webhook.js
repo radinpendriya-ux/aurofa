@@ -9,6 +9,9 @@ import crypto from 'node:crypto';
 const APP_SECRET = process.env.AURORA_APP_SECRET;
 const VERIFY_TOKEN = process.env.AURORA_VERIFY_TOKEN;
 const THREADS_APP_SECRET = process.env.AURORA_THREADS_APP_SECRET;
+// Clients' own Meta apps (see messagingPage in aurora.js) send their Page / Instagram webhooks to ?app={appId}, signed
+// with that app's secret: AURORA_CLIENT_APP_SECRETS = "appId:secret,appId:secret".
+const CLIENT_APP_SECRETS = Object.fromEntries(String(process.env.AURORA_CLIENT_APP_SECRETS || '').split(',').map((pair) => pair.trim().split(':')).filter(([id, secret]) => id && secret));
 
 async function rawBody(req) {
     const chunks = [];
@@ -16,9 +19,9 @@ async function rawBody(req) {
     return Buffer.concat(chunks);
 }
 
-function validSignature(raw, header) {
-    if (!APP_SECRET || !header?.startsWith('sha256=')) return false;
-    const good = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex');
+function validSignature(raw, header, secret = APP_SECRET) {
+    if (!secret || !header?.startsWith('sha256=')) return false;
+    const good = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');
     return same(header, good);
 }
 
@@ -34,6 +37,7 @@ async function remember(pageId, event) {
     const key = `aurora:events:${pageId}`;
     await kv.lpush(key, { ...event, at: new Date().toISOString() });
     await kv.ltrim(key, 0, 49);
+    await kv.expire(key, 30 * 86400);
 }
 
 export default async function handler(req, res) {
@@ -71,7 +75,9 @@ export default async function handler(req, res) {
         return res.json({ url: `https://www.aurofa.com/data-deletion?code=${code}`, confirmation_code: code });
     }
 
-    if (!validSignature(raw, req.headers['x-hub-signature-256'])) return res.status(403).json({ error: 'Invalid signature' });
+    const clientApp = req.query.app ? CLIENT_APP_SECRETS[String(req.query.app)] : null;
+    if (req.query.app && !clientApp) return res.status(404).json({ error: 'Unknown app' });
+    if (!validSignature(raw, req.headers['x-hub-signature-256'], clientApp || APP_SECRET)) return res.status(403).json({ error: 'Invalid signature' });
     const body = JSON.parse(raw.toString('utf8') || '{}');
     // WhatsApp numbers of Aurora's clients (the app's default callback). YAIJ's own numbers never come here: each of
     // their accounts is subscribed with its own callback to core.yaij.id. Kept per number, last 200 events, 30 days.

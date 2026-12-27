@@ -283,7 +283,7 @@ const actions = {
     },
 
     async conversations(req, res, uid, user) {
-        const page = mustPage(user);
+        const page = await messagingPage(user);
         const platform = req.query.platform === 'instagram' ? 'instagram' : 'messenger';
         const list = platform === 'instagram'
             ? await (req.query.recent ? recentInstagramConversations(page) : instagramConversations(page))
@@ -298,7 +298,7 @@ const actions = {
     },
 
     async messages(req, res, uid, user) {
-        const page = mustPage(user);
+        const page = await messagingPage(user);
         const data = await graph(String(req.query.id), page.token, { params: { fields: 'messages.limit(20){id,message,created_time,from,attachments}' } });
         const own = new Set([page.id, page.ig?.id].filter(Boolean));
         return (data.messages?.data || []).reverse().map((m) => ({
@@ -308,7 +308,7 @@ const actions = {
 
     // Reply to a person: inside 24 h a normal response; up to 7 days later only as a human agent (HUMAN_AGENT tag).
     async send(req, res, uid, user) {
-        const page = mustPage(user);
+        const page = await messagingPage(user);
         const { recipient, text, humanAgent } = req.body || {};
         if (!recipient || !String(text || '').trim()) throw Object.assign(new Error('Recipient and text are required'), { status: 400 });
         const body = {
@@ -1092,6 +1092,16 @@ function mustPage(user) {
     const page = currentPage(user);
     if (!page) throw Object.assign(new Error('Choose a Page first'), { status: 409 });
     return page;
+}
+
+// A client whose own Meta app (in its own business portfolio, Live with standard access) answers its DMs: Aurora's
+// app still waits for App Review, and standard access only reaches people with a role on the app. That app's Page
+// token is kept sealed at aurora:pagetoken:{pageId} and used for the inbox only (conversations, messages, send).
+async function messagingPage(user) {
+    const page = mustPage(user);
+    const sealed = await kv.get(`aurora:pagetoken:${page.id}`);
+    const own = sealed ? unseal(sealed) : null;
+    return own?.token ? { ...page, token: own.token } : page;
 }
 
 // Meta keeps budgets in the currency's smallest unit; these currencies have none below 1 (Rp50.000 = 50000).

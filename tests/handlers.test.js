@@ -6,6 +6,7 @@ import { registerHooks } from 'node:module';
 
 // Use a synthetic KV endpoint with no real credentials, even on developer machines.
 process.env.AURORA_APP_SECRET = 'test-app';
+process.env.AURORA_CLIENT_APP_SECRETS = '999:client-app';
 process.env.AURORA_GOOGLE_CLIENT_ID = 'fixture';
 process.env.AURORA_GOOGLE_CLIENT_SECRET = 'fixture';
 process.env.AURORA_SESSION_SECRET = 'test-session';
@@ -17,6 +18,9 @@ globalThis.testStore = {
     del: async k => records.delete(k),
     exists: async k => Number(records.has(k)),
     eval: async (_, keys, args) => { operations.push({ keys, args }); return 1; },
+    lpush: async (k, v) => records.set(k, [v, ...(records.get(k) || [])]),
+    ltrim: async () => 'OK',
+    expire: async () => 1,
 };
 registerHooks({
     resolve(specifier, context, next) {
@@ -301,4 +305,15 @@ test('LinkedIn: Page list, posting as the Page with escaped text, replies only t
         assert.equal((await post('linkedinComment', { page: '111', post: 'urn:li:share:9', text: 'Terima kasih' })).code, 200);
         assert.equal((await post('linkedinPublish', { page: '111', text: 'x', image: 'http://169.254.169.254/latest' })).code, 400);
     } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a client's own Meta app is accepted only with that app's signature", async () => {
+    const raw = JSON.stringify({ object: 'page', entry: [{ id: 'pg', messaging: [{ sender: { id: 'cust' }, message: { text: 'Halo' } }] }] });
+    const signed = (secret) => 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');
+    const req = (app, secret) => ({ method: 'POST', query: app ? { app } : {}, headers: { 'x-hub-signature-256': signed(secret) }, async *[Symbol.asyncIterator]() { yield raw; } });
+    assert.equal((await hook(req('999', 'test-app'), response())).code, 403);
+    assert.equal((await hook(req('123', 'client-app'), response())).code, 404);
+    assert.equal((await hook(req(null, 'client-app'), response())).code, 403);
+    assert.equal((await hook(req('999', 'client-app'), response())).code, 200);
+    assert.equal(records.get('aurora:events:pg')[0].text, 'Halo');
 });
