@@ -28,9 +28,13 @@ From the Keychain: `sh ~/.config/aurofa/env-file.sh aurofa-env > aurofa.env` (an
 
 ## Backup
 
+`harden.sh` = SSH, fail2ban, ufw, Docker (log caps, live-restore, build cache caps), weekly image prune, sysctl,
+as on the Core VPS. `site-watchdog.sh` every minute emails radinpendriya@gmail.com after 3 minutes down.
+
 `backup.sh` at 02.00 WIB (`/etc/cron.d/apps-backup`): syafaa.db, aurofa's Upstash KV (JSON of every key) and the
 server setup (env, certs, compose, Caddyfile, rclone.conf), to Google Drive radinpendriya@gmail.com folder
-"Backup VPS Aurofa Syafaa", encrypted by rclone crypt (key: Keychain `aurofa-backup` / `crypt-password` and
+"Backup VPS Aurofa Syafaa", encrypted by rclone crypt through our own Google client "Backup VPS rclone" (Cloud project My First Project;
+client id/secret in Keychain `aurofa-backup`; key: `crypt-password` and
 `crypt-salt`). 7 daily + 4 weekly + 3 monthly; failure emails radinpendriya@gmail.com. `tiktok-cleanup.sh` replaces
 the Vercel cron (`/etc/cron.d/apps-cron`, 02.00 WIB).
 
