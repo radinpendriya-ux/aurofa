@@ -1,0 +1,27 @@
+# aurofa.com and syafaa.com, one container each; Caddy in front (ports 80/443).
+name: apps
+services:
+  aurofa:
+    build: ./aurofa
+    restart: unless-stopped
+    volumes: ["./env/aurofa.env:/run/app.env:ro"]
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 512m
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  syafaa:
+    build: ./syafaa
+    restart: unless-stopped
+    volumes: ["./env/syafaa.env:/run/app.env:ro", "./data/syafaa:/app/data"]
+    ports: ["127.0.0.1:3001:3001"]
+    mem_limit: 384m
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./certs:/certs:ro", "caddy-data:/data", "caddy-config:/config"]
+    depends_on: [aurofa, syafaa]
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+volumes:
+  caddy-data:
+  caddy-config:

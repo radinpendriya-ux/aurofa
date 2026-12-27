@@ -1,2 +1,6 @@
 tests/
 docs/
+server.mjs
+Dockerfile
+.dockerignore
+deploy/

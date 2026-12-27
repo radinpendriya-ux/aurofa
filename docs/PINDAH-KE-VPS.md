@@ -75,3 +75,9 @@ proyek Pages). Kedelapan secret-nya (`GSC_CLIENT_ID`, `GSC_CLIENT_SECRET`, `GSC_
 secret; cadangan diambil lewat versi Worker sementara yang tidak pernah dipasang ke syafaa.com (versi
 a306c8fe, alamat pratinjau dimatikan lagi). Data D1 `syafaa` bukan kunci; cadangkan terpisah dengan
 `npx wrangler d1 export syafaa --remote --output syafaa.sql` bila pindah.
+
+## Status 27 Des 2026: sudah pindah
+
+aurofa.com dan syafaa.com sekarang di VPS IDCloudHost 103.181.142.88. Cara deploy, backup, akses, dan jalan kembali
+ada di `deploy/vps/README.md`. `@vercel/kv` (Upstash) dan `@vercel/blob` tetap dipakai dari VPS dengan kunci yang sama;
+proyek Vercel jangan dihapus karena penyimpanan KV dan Blob terhubung ke proyek itu.
