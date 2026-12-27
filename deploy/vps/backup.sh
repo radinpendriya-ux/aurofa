@@ -58,6 +58,15 @@ kv_aurofa() {
   upload aurofa-kv "$file"
 }
 
+# Photos and voice notes of the Kasir's WhatsApp chats (the database only points at them).
+kasir_media() {
+  local dir="$BASE/files/kasir-wa" file="kasir-wa_${STAMP}.tar.gz"
+  mkdir -p "$dir"
+  STEP="arsip media kasir"
+  tar -czf "$dir/$file" -C "$APPS/data/kasir" wa
+  upload kasir-wa "$file"
+}
+
 # Secrets, origin certificates and the server setup, so a new VPS can be rebuilt from Drive alone.
 config_one() {
   local dir="$BASE/files/config" file="config_${STAMP}.tar.gz"
@@ -71,5 +80,7 @@ config_one() {
 exec 9> "$BASE/.lock"
 flock -n 9 || { echo "backup lain masih berjalan"; exit 0; }
 sqlite_one syafaa "$APPS/data/syafaa/syafaa.db"
+sqlite_one kasir "$APPS/data/kasir/kasir.db"
+kasir_media
 kv_aurofa
 config_one

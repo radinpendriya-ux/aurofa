@@ -16,6 +16,16 @@ the way back.
 - **Code:** `server.mjs` in each repo runs the unchanged Vercel functions / Worker on Node. syafaa's `wrangler.jsonc`
   has no routes, so a push to its repo (Workers Builds) does not take the domain back.
 
+## Kasir (syafaa.com/kasir)
+
+Since 27 Dec 2026 the Kasir Syafaa (`~/Projects/syafaa/pos`, Dockerfile `pos/Dockerfile`, context = the syafaa repo)
+runs as container `kasir` (3002 → 4700). Caddy sends `/kasir*` there behind a browser password (user `syafaa`,
+password in the Keychain `syafaa-kasir` / `pintu-syafaa`), so the 6-digit PINs cannot be guessed from the internet;
+the rest of syafaa.com goes to `syafaa`. Data `data/kasir/` (kasir.db + `wa/` media), env `env/kasir.env` (Gemini,
+RajaOngkir, Aurora WhatsApp token, KV read-only). Deploy: `bash deploy/vps/deploy.sh kasir`. On the VPS WhatsApp
+sending starts switched off (Pengaturan AI); while the copy on the Mac still runs, turn it on in only one place.
+The Gemini key cannot be changed from the Kasir screen here (that writes the Mac Keychain): edit `env/kasir.env`.
+
 ## Deploy
 
 `bash deploy/vps/deploy.sh aurofa` or `... syafaa` (copies the tree, rebuilds that container). No downtime: Caddy holds

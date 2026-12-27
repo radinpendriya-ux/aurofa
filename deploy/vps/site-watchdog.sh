@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Site watchdog on the VPS host, outside Docker (same idea as Core's scripts/site-watchdog.sh): every minute opens
-# aurofa and syafaa through Cloudflare and directly on 127.0.0.1; after 3 failed minutes in a row it emails
+# aurofa, syafaa and the Kasir through Cloudflare and directly on 127.0.0.1; after 3 failed minutes in a row it emails
 # radinpendriya@gmail.com, reminds every 30 minutes while down, and emails again when it is back (with how long).
 # Cron: /etc/cron.d/apps-watchdog. Test without sending: WATCHDOG_DRY_RUN=1 WATCHDOG_STATE=/tmp/wd site-watchdog.sh
 set -uo pipefail
@@ -10,7 +10,8 @@ REMIND_MINUTES=30
 TARGETS='aurofa.com|https://www.aurofa.com/api/model-config
 aurofa (container)|http://127.0.0.1:3000/api/model-config
 syafaa.com|https://syafaa.com/
-syafaa (container)|http://127.0.0.1:3001/'
+syafaa (container)|http://127.0.0.1:3001/
+kasir (container)|http://127.0.0.1:3002/kasir/'
 
 mkdir -p "$STATE"
 exec 9> "$STATE/.lock"

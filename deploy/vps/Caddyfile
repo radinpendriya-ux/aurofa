@@ -32,9 +32,23 @@ syafaa.com, www.syafaa.com {
 	tls /certs/syafaa.pem /certs/syafaa.key
 	import cloudflare_only
 	encode zstd gzip
+	# Kasir (internal, staff only): a browser password in front of its own PIN login, so the 6-digit PINs
+	# cannot be guessed from the internet. Password in the Mac Keychain: syafaa-kasir / pintu-syafaa.
+	handle /kasir* {
+		basic_auth {
+			syafaa $2a$14$Roso7MnXJwsrVefs2Wzcaud69mIxzxCevSLtiZoPYSFYh.eiEPcHy
+		}
+		header X-Robots-Tag "noindex, nofollow"
+		reverse_proxy kasir:4700 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
+		}
+	}
 	# During a deploy the container is replaced: hold requests up to 15 s instead of showing an error.
-	reverse_proxy syafaa:3001 {
-		lb_try_duration 15s
-		lb_try_interval 250ms
+	handle {
+		reverse_proxy syafaa:3001 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
+		}
 	}
 }
