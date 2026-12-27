@@ -14,7 +14,7 @@ const records = new Map(), operations = [];
 globalThis.testStore = {
     smembers: async () => [],
     get: async k => records.get(k),
-    set: async (k, v) => records.set(k, v),
+    set: async (k, v, opts) => { if (opts?.nx && records.has(k)) return null; records.set(k, v); return 'OK'; },
     del: async k => records.delete(k),
     exists: async k => Number(records.has(k)),
     eval: async (_, keys, args) => { operations.push({ keys, args }); return 1; },
@@ -316,4 +316,36 @@ test("a client's own Meta app is accepted only with that app's signature", async
     assert.equal((await hook(req(null, 'client-app'), response())).code, 403);
     assert.equal((await hook(req('999', 'client-app'), response())).code, 200);
     assert.equal(records.get('aurora:events:pg')[0].text, 'Halo');
+});
+
+test('client app DMs get one AI reply, and a person answering by hand silences the AI', async () => {
+    process.env.GROQ_API_KEY = 'fixture';
+    records.set('aurora:autoreply:pg2', 1);
+    records.set('aurora:prompt:pg2', 'Kamu admin toko.');
+    records.set('aurora:pagetoken:pg2', seal({ token: 'page-token' }));
+    const calls = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        calls.push(String(url));
+        if (String(url).includes('groq.com')) return new Response(JSON.stringify({ choices: [{ message: { content: 'Halo kak' } }] }));
+        return new Response(JSON.stringify({ message_id: 'm_out' }));
+    };
+    const post = (messaging) => {
+        const raw = JSON.stringify({ object: 'page', entry: [{ id: 'pg2', messaging: [messaging] }] });
+        const sig = 'sha256=' + crypto.createHmac('sha256', 'client-app').update(raw).digest('hex');
+        return hook({ method: 'POST', query: { app: '999' }, headers: { 'x-hub-signature-256': sig }, async *[Symbol.asyncIterator]() { yield raw; } }, response());
+    };
+    try {
+        await post({ sender: { id: 'c1' }, message: { mid: 'in1', text: 'Ada sukari?' } });
+        await post({ sender: { id: 'c1' }, message: { mid: 'in1', text: 'Ada sukari?' } });
+        assert.equal(calls.filter((u) => u.includes('groq.com')).length, 1);
+        assert.ok(calls.some((u) => u.includes('/pg2/messages')));
+        await post({ sender: { id: 'pg2' }, recipient: { id: 'c1' }, message: { mid: 'm_out', is_echo: true, text: 'Halo kak' } });
+        assert.equal(records.has('aurora:human:pg2:c1'), false);
+        await post({ sender: { id: 'pg2' }, recipient: { id: 'c1' }, message: { mid: 'by-hand', is_echo: true, text: 'Saya admin' } });
+        await post({ sender: { id: 'c1' }, message: { mid: 'in2', text: 'Oke' } });
+        assert.equal(calls.filter((u) => u.includes('groq.com')).length, 1);
+    } finally {
+        globalThis.fetch = realFetch;
+    }
 });

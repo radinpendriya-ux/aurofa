@@ -4,6 +4,7 @@
 import { same } from './_security.js';
 import { eraseAccount, loadUser } from './_accounts.js';
 import { kv } from '@vercel/kv';
+import { autoReply, noteEcho } from './_autoreply.js';
 import crypto from 'node:crypto';
 
 const APP_SECRET = process.env.AURORA_APP_SECRET;
@@ -112,7 +113,17 @@ export default async function handler(req, res) {
         if (!pageId) continue;
         const platform = body.object === 'instagram' ? 'instagram' : 'messenger';
         for (const m of entry.messaging || []) {
-            if (m.message && !m.message.is_echo) await remember(pageId, { type: 'message', platform, from: m.sender?.id, text: m.message.text || '[attachment]' });
+            if (!m.message) continue;
+            if (m.message.is_echo) {
+                if (clientApp) await noteEcho(pageId, m.message, m.recipient?.id);
+                continue;
+            }
+            // Aurora's own app and the client's app may both deliver one message: keep it once, answer it once.
+            const mid = m.message.mid;
+            if (!mid || await kv.set(`aurora:seen:${mid}`, 1, { nx: true, ex: 86400 })) await remember(pageId, { type: 'message', platform, from: m.sender?.id, text: m.message.text || '[attachment]' });
+            if (clientApp && m.message.text && (!mid || await kv.set(`aurora:replied:${mid}`, 1, { nx: true, ex: 86400 }))) {
+                await autoReply(pageId, m.sender?.id, m.message.text).catch((error) => console.error('autoreply failed', error.message));
+            }
         }
         for (const change of entry.changes || []) {
             const v = change.value || {};
