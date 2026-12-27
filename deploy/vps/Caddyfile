@@ -35,9 +35,8 @@ syafaa.com, www.syafaa.com {
 	# Kasir (internal, staff only): a browser password in front of its own PIN login, so the 6-digit PINs
 	# cannot be guessed from the internet. Password in the Mac Keychain: syafaa-kasir / pintu-syafaa.
 	handle /kasir* {
-		basic_auth {
-			syafaa $2a$14$Roso7MnXJwsrVefs2Wzcaud69mIxzxCevSLtiZoPYSFYh.eiEPcHy
-		}
+		# The hash lives only on the VPS (this repo is public): /opt/apps/certs/kasir-auth.caddy.
+		import /certs/kasir-auth.caddy
 		header X-Robots-Tag "noindex, nofollow"
 		reverse_proxy kasir:4700 {
 			lb_try_duration 15s
