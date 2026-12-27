@@ -41,6 +41,18 @@ async function remember(pageId, event) {
     await kv.expire(key, 30 * 86400);
 }
 
+// What an inbox needs beyond the text: Meta's message id, the attachment to download, the quoted message, a reaction.
+function waExtra(m) {
+    const file = ['image', 'audio', 'video', 'document', 'sticker'].includes(m.type) ? m[m.type] : null;
+    return {
+        id: m.id,
+        ...(file?.id ? { media: { id: file.id, mime: file.mime_type, name: file.filename, caption: file.caption } } : {}),
+        ...(m.context?.id ? { reply_to: m.context.id } : {}),
+        ...(m.type === 'reaction' ? { reaction: { id: m.reaction?.message_id, emoji: m.reaction?.emoji || '' } } : {}),
+        ...(m.type === 'location' ? { location: { latitude: m.location?.latitude, longitude: m.location?.longitude, name: m.location?.name, address: m.location?.address } } : {}),
+    };
+}
+
 export default async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'GET') {
@@ -93,9 +105,9 @@ export default async function handler(req, res) {
                 const v = change.value || {};
                 const number = v.metadata?.phone_number_id || `waba:${entry.id}`;
                 const items = [
-                    ...(v.messages || []).map((m) => ({ type: 'message', sent: m.timestamp, from: m.from, kind: m.type, text: m.text?.body || m.button?.text || m.interactive?.button_reply?.title || `[${m.type}]`, ad: m.referral?.source_id || null })),
-                    ...(v.message_echoes || []).map((m) => ({ type: 'echo', to: m.to, kind: m.type, text: m.text?.body || `[${m.type}]` })),
-                    ...(v.statuses || []).map((st) => ({ type: 'status', to: st.recipient_id, status: st.status, error: st.errors?.[0]?.code || null })),
+                    ...(v.messages || []).map((m) => ({ type: 'message', sent: m.timestamp, from: m.from, kind: m.type, text: m.text?.body || m.button?.text || m.interactive?.button_reply?.title || `[${m.type}]`, ad: m.referral?.source_id || null, name: v.contacts?.find((c) => c.wa_id === m.from)?.profile?.name, ...waExtra(m) })),
+                    ...(v.message_echoes || []).map((m) => ({ type: 'echo', to: m.to, kind: m.type, text: m.text?.body || `[${m.type}]`, sent: m.timestamp, ...waExtra(m) })),
+                    ...(v.statuses || []).map((st) => ({ type: 'status', id: st.id, to: st.recipient_id, status: st.status, error: st.errors?.[0]?.code || null })),
                 ];
                 if (!items.length && !['history', 'smb_app_state_sync'].includes(change.field)) items.push({ type: change.field, event: v.event || null });
                 const key = `aurora:wa:${number}`;
