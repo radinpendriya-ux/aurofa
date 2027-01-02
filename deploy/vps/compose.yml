@@ -1,4 +1,4 @@
-# aurofa.com, syafaa.com and the Kasir (syafaa.com/kasir), one container each; Caddy in front (ports 80/443).
+# aurofa.com, the game (www.aurofa.com/game), syafaa.com and the Kasir (syafaa.com/kasir), one container each; Caddy in front (ports 80/443).
 name: apps
 services:
   aurofa:
@@ -22,12 +22,20 @@ services:
     ports: ["127.0.0.1:3002:4700"]
     mem_limit: 384m
     logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  game:
+    build: ./game
+    restart: unless-stopped
+    volumes: ["./env/game.env:/run/app.env:ro", "./data/game:/app/data"]
+    ports: ["127.0.0.1:3003:3003"]
+    mem_limit: 448m
+    cpus: 1
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
     ports: ["80:80", "443:443"]
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./certs:/certs:ro", "caddy-data:/data", "caddy-config:/config"]
-    depends_on: [aurofa, syafaa, kasir]
+    depends_on: [aurofa, syafaa, kasir, game]
     logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
 volumes:
   caddy-data:

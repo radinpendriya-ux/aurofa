@@ -26,6 +26,13 @@ RajaOngkir, Aurora WhatsApp token, KV read-only). Deploy: `bash deploy/vps/deplo
 sending starts switched off (Pengaturan AI); while the copy on the Mac still runs, turn it on in only one place.
 The Gemini key cannot be changed from the Kasir screen here (that writes the Mac Keychain): edit `env/kasir.env`.
 
+## Pulau Aurora, the public game (www.aurofa.com/game)
+
+Since 2 Jan 2027. Code: `~/Projects/aurofa-game` (local folder, taken from the HRIS Virtual Office by `npm run ambil`;
+office data is cut off in `ganti/`). Container `game` (3003), data `data/game/game.db` (players, purses, sessions), env
+`env/game.env` (`RESEND_API_KEY`; optional `GAME_DAILY_MAIL`, default 70 sign-in emails a day). Sign-in = 6-digit code
+by email. 8 rooms of 12 players. Deploy: `bash deploy/vps/deploy.sh game` (builds and tests on the Mac, sends the result).
+
 ## Deploy
 
 `bash deploy/vps/deploy.sh aurofa` or `... syafaa` (copies the tree, rebuilds that container). No downtime: Caddy holds
