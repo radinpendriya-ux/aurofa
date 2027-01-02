@@ -21,10 +21,23 @@ www.aurofa.com {
 	tls /certs/aurofa.pem /certs/aurofa.key
 	import cloudflare_only
 	encode zstd gzip
+	# Pulau Aurora (the public game, ~/Projects/aurofa-game).
+	@game path /game /game/*
+	handle @game {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy game:3003 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
+		}
+	}
 	# During a deploy the container is replaced: hold requests up to 15 s instead of showing an error.
-	reverse_proxy aurofa:3000 {
-		lb_try_duration 15s
-		lb_try_interval 250ms
+	handle {
+		reverse_proxy aurofa:3000 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
+		}
 	}
 }
 

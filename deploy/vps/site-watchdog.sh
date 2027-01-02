@@ -11,7 +11,9 @@ TARGETS='aurofa.com|https://www.aurofa.com/api/model-config
 aurofa (container)|http://127.0.0.1:3000/api/model-config
 syafaa.com|https://syafaa.com/
 syafaa (container)|http://127.0.0.1:3001/
-kasir (container)|http://127.0.0.1:3002/kasir/'
+kasir (container)|http://127.0.0.1:3002/kasir/
+aurofa.com/game|https://www.aurofa.com/game/api/sehat
+game (container)|http://127.0.0.1:3003/game/api/sehat'
 
 mkdir -p "$STATE"
 exec 9> "$STATE/.lock"

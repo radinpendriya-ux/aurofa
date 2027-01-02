@@ -81,6 +81,7 @@ exec 9> "$BASE/.lock"
 flock -n 9 || { echo "backup lain masih berjalan"; exit 0; }
 sqlite_one syafaa "$APPS/data/syafaa/syafaa.db"
 sqlite_one kasir "$APPS/data/kasir/kasir.db"
+sqlite_one game "$APPS/data/game/game.db"
 kasir_media
 kv_aurofa
 config_one
